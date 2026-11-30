@@ -2,15 +2,15 @@ import streamlit as st
 import streamlit.components.v1 as components
 import pandas as pd
 import numpy as np
-import yfinance as yf
 from datetime import datetime
 import pytz
 from streamlit_autorefresh import st_autorefresh
+import yfinance as yf
 
 # --- AUTO REFRESH (1 Minute) ---
 st_autorefresh(interval=1 * 60 * 1000, limit=None, key="auto_refresh")
 
-st.set_page_config(page_title="Gold AI", page_icon="🪙", layout="centered")
+st.set_page_config(page_title="Gold AI (Real-Time)", page_icon="🪙", layout="centered")
 st.markdown("""
 <style>
     .stApp { background-color: #111827; color: white; }
@@ -23,35 +23,37 @@ st.markdown("""
 st.markdown('<div class="title">🪙 Gold AI (Real-Time)</div>', unsafe_allow_html=True)
 st.markdown('<div class="subtitle">Exact Live Price & Trade Plan</div>', unsafe_allow_html=True)
 
-# --- AI LOGIC (Fakt Yahoo Finance) ---
+# --- LIVE TRADE PLAN (Yahoo Finance) ---
 def get_signal():
     try:
-        # Spot Gold (XAUUSD) nu data
+        # Spot XAUUSD (TradingView sathe match thashe)
         df = yf.download("XAUUSD=X", period="60d", interval="15m", progress=False)
         
         if isinstance(df.columns, pd.MultiIndex):
             df.columns = df.columns.get_level_values(0)
             
+        # Jo data na aave to khali return karo (crash na thay)
         if df.empty or len(df) < 50:
-            return "WAIT", 0, 0, 0, 0, "Data Limit / Market Closed"
+            return "WAIT", 0, 0, 0, 0, "Data Error (Yahoo)"
 
         current_price = round(float(df['Close'].iloc[-1]), 2)
+
         recent_high = float(df['High'].iloc[-20:-1].max())
         recent_low = float(df['Low'].iloc[-20:-1].min())
 
         direction = "WAIT"
         confidence = 0
-        reason = "No clear trend"
+        reason = "Market condition not clear."
 
-        # BoS Strategy
+        # BoS Logic
         if current_price > recent_high:
             direction = "BUY"
             confidence = 85
-            reason = f"Breakout Above {recent_high}"
+            reason = f"Breakout Above {recent_high} (Bullish)"
         elif current_price < recent_low:
             direction = "SELL"
             confidence = 85
-            reason = f"Breakout Below {recent_low}"
+            reason = f"Breakout Below {recent_low} (Bearish)"
 
         # Targets
         if direction == "BUY":
@@ -67,11 +69,12 @@ def get_signal():
 
         return direction, confidence, current_price, sl, tp1, tp2, reason
 
-    except Exception:
-        return "WAIT", 0, 0, 0, 0, "System Safe Error"
+    except Exception as e:
+        # Jo koi pan error aave to safe return
+        return "WAIT", 0, 0, 0, 0, "System Error"
 
 # --- APP UI ---
-with st.spinner('Loading...'):
+with st.spinner('Fetching Live Price & Strategy...'):
     direction, confidence, entry, sl, tp1, tp2, reason = get_signal()
 
 # --- LIVE CHART ---
@@ -90,10 +93,11 @@ color = '#10B981' if direction == 'BUY' else '#EF4444' if direction == 'SELL' el
 
 st.markdown(f"""
 <div class="card">
+    <div style="display: flex; justify-content: space-between;"><span style="font-size: 18px; font-weight: bold; color: white;">⚡ Live Trade Plan</span></div>
     <div style="margin-top: 15px; background-color: #111827; padding: 15px; border-radius: 10px; text-align: center;">
         <span style="color: #9CA3AF; font-size: 14px;">Direction</span><br>
         <span style="color: {color}; font-size: 26px; font-weight: bold;">{direction}</span>
-        <div style="color: #9CA3AF; font-size: 12px; margin-top: 5px;">{reason}</div>
+        <div style="color: #9CA3AF; font-size: 12px; margin-top: 2px;">{reason}</div>
     </div>
     <div style="display: flex; justify-content: space-between; gap: 10px; margin-top: 10px;">
         <div style="background-color: #111827; padding: 10px; border-radius: 8px; text-align: center; flex: 1;">
