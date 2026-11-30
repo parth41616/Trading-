@@ -5,7 +5,7 @@ import numpy as np
 from datetime import datetime, time
 import pytz
 from streamlit_autorefresh import st_autorefresh
-import requests
+import yfinance as yf
 
 # --- AUTO REFRESH (5 Minutes) ---
 st_autorefresh(interval=5 * 60 * 1000, limit=None, key="auto_refresh")
@@ -23,32 +23,16 @@ st.markdown("""
 st.markdown('<div class="title">🪙 Gold AI (BoS Live)</div>', unsafe_allow_html=True)
 st.markdown('<div class="subtitle">Exact Spot Price with Break of Structure</div>', unsafe_allow_html=True)
 
-# --- DATA FETCH (Biquote - MT5 Feed) ---
-def fetch_biquote_data(symbol, timeframe, count):
-    try:
-        # Biquote free API endpoint (MT5 ni j feed)
-        url = f"https://api.biquote.io/ohlc/{symbol}?interval={timeframe}&limit={count}"
-        res = requests.get(url, timeout=10).json()
-        
-        if 'data' not in res:
-            return pd.DataFrame()
-            
-        df = pd.DataFrame(res['data'])
-        df.columns = ['Time', 'Open', 'High', 'Low', 'Close', 'Volume']
-        df['Time'] = pd.to_datetime(df['Time'])
-        df.set_index('Time', inplace=True)
-        df.sort_index(inplace=True)
-        return df
-    except:
-        return pd.DataFrame()
-
-# --- BOS STRATEGY (Live Spot) ---
+# --- BOS STRATEGY (Yahoo Finance) ---
 def get_bos_signal(force=False):
     try:
-        # Spot XAUUSD data
-        df = fetch_biquote_data("XAUUSD", "15m", 500)
-        
+        # Yahoo Finance thi Data
+        df = yf.download("GC=F", period="60d", interval="15m", progress=False)
+        if isinstance(df.columns, pd.MultiIndex):
+            df.columns = df.columns.get_level_values(0)
+            
         if df.empty or len(df) < 50:
+            # Data na aave to koi error nahi aave, chupchap WAIT aape
             return "WAIT", 0, 0, 0, 0, "Data Error", "N/A"
 
         current_price = round(float(df['Close'].iloc[-1]), 2)
@@ -100,13 +84,14 @@ def get_bos_signal(force=False):
         return direction, confidence, current_price, sl, tp1, tp2, reason, strategy_name
 
     except Exception as e:
-        return "WAIT", 0, 0, 0, 0, "System Error", "N/A"
+        # Jo koi pan error aave to koi crash nahi thay
+        return "WAIT", 0, 0, 0, 0, "System Safe Error", "N/A"
 
 # --- APP UI ---
 st.markdown("### ⚡ Trade Control")
 force_mode = st.checkbox("🔥 Force Signal (Ignore Breakout)")
 
-with st.spinner('Analyzing Break of Structure (Spot)...'):
+with st.spinner('Analyzing Break of Structure...'):
     direction, confidence, entry, sl, tp1, tp2, reason, strategy_name = get_bos_signal(force=force_mode)
 
 # --- LIVE CHART ---
