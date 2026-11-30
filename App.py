@@ -5,12 +5,12 @@ import numpy as np
 from datetime import datetime, time
 import pytz
 from streamlit_autorefresh import st_autorefresh
-import requests
+import yfinance as yf
 
 # --- AUTO REFRESH (1 Minute) ---
 st_autorefresh(interval=1 * 60 * 1000, limit=None, key="auto_refresh")
 
-st.set_page_config(page_title="Gold AI (MT5 Feed)", page_icon="🪙", layout="centered")
+st.set_page_config(page_title="Gold AI (Real-Time)", page_icon="🪙", layout="centered")
 st.markdown("""
 <style>
     .stApp { background-color: #111827; color: white; }
@@ -20,34 +20,21 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-st.markdown('<div class="title">🪙 Gold AI (MT5 Feed)</div>', unsafe_allow_html=True)
-st.markdown('<div class="subtitle">Real Broker Price via Biquote</div>', unsafe_allow_html=True)
+st.markdown('<div class="title">🪙 Gold AI (Real-Time)</div>', unsafe_allow_html=True)
+st.markdown('<div class="subtitle">Exact Live Price & Trade Plan</div>', unsafe_allow_html=True)
 
-# --- DATA FETCH (Biquote - MT5 Feed) ---
-def fetch_biquote_data(symbol, timeframe, count):
-    try:
-        url = f"https://api.biquote.io/ohlc/{symbol}?interval={timeframe}&limit={count}"
-        res = requests.get(url, timeout=10).json()
-        
-        if 'data' not in res:
-            return pd.DataFrame()
-            
-        df = pd.DataFrame(res['data'])
-        df.columns = ['Time', 'Open', 'High', 'Low', 'Close', 'Volume']
-        df['Time'] = pd.to_datetime(df['Time'])
-        df.set_index('Time', inplace=True)
-        df.sort_index(inplace=True)
-        return df
-    except:
-        return pd.DataFrame()
-
-# --- LIVE TRADE PLAN ---
+# --- LIVE TRADE PLAN (Yahoo Finance) ---
 def get_trade_plan():
     try:
-        df = fetch_biquote_data("XAUUSD", "15m", 500)
+        # Spot XAUUSD (TradingView sathe match thashe)
+        df = yf.download("XAUUSD=X", period="60d", interval="15m", progress=False)
         
+        if isinstance(df.columns, pd.MultiIndex):
+            df.columns = df.columns.get_level_values(0)
+            
+        # Jo data na aave to khali return karo (crash na thay)
         if df.empty or len(df) < 50:
-            return "WAIT", 0, 0, 0, 0, "Data Error (Biquote)", "N/A"
+            return "WAIT", 0, 0, 0, 0, "Data Error (Yahoo)", "N/A"
 
         current_price = round(float(df['Close'].iloc[-1]), 2)
 
@@ -59,7 +46,7 @@ def get_trade_plan():
         reason = "Market condition not clear."
         strategy_name = "BoS Analysis"
 
-        # Logic
+        # BoS Logic
         if current_price > recent_high:
             direction = "BUY"
             confidence = 85
@@ -86,10 +73,11 @@ def get_trade_plan():
         return direction, confidence, current_price, sl, tp1, tp2, reason, strategy_name
 
     except Exception as e:
+        # Jo koi pan error aave to safe return
         return "WAIT", 0, 0, 0, 0, "System Error", "N/A"
 
 # --- APP UI ---
-with st.spinner('Fetching MT5 Price & Strategy...'):
+with st.spinner('Fetching Live Price & Strategy...'):
     direction, confidence, entry, sl, tp1, tp2, reason, strategy_name = get_trade_plan()
 
 # --- LIVE CHART ---
