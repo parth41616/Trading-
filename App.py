@@ -24,9 +24,8 @@ st.markdown('<div class="title">🪙 Gold AI (BoS Live)</div>', unsafe_allow_htm
 st.markdown('<div class="subtitle">Exact Spot Price with Break of Structure</div>', unsafe_allow_html=True)
 
 # --- BOS STRATEGY (Yahoo Finance) ---
-def get_bos_signal():
+def get_bos_signal(force=False):
     try:
-        # 15-Minute Data (Last 60 Days)
         df = yf.download("GC=F", period="60d", interval="15m", progress=False)
         if isinstance(df.columns, pd.MultiIndex):
             df.columns = df.columns.get_level_values(0)
@@ -36,7 +35,6 @@ def get_bos_signal():
 
         current_price = round(float(df['Close'].iloc[-1]), 2)
 
-        # Last 20 Candles no High ane Low
         recent_high = float(df['High'].iloc[-20:-1].max())
         recent_low = float(df['Low'].iloc[-20:-1].min())
 
@@ -45,20 +43,29 @@ def get_bos_signal():
         reason = "Market condition not clear."
         strategy_name = "BoS Analysis"
 
-        # BoS Logic
         if current_price > recent_high:
             direction = "BUY"
             confidence = 85
             reason = f"Breakout Above {recent_high} (Bullish BoS)"
             strategy_name = "Break of Structure (Buy)"
-        
         elif current_price < recent_low:
             direction = "SELL"
             confidence = 85
             reason = f"Breakout Below {recent_low} (Bearish BoS)"
             strategy_name = "Break of Structure (Sell)"
-        
-        # Targets
+        elif force: 
+            # FORCE MODE MA JYARE BREAKOUT NA HOY TYARE PAN SIGNAL AAPSHE
+            if current_price > (recent_high + recent_low) / 2:
+                direction = "BUY"
+                confidence = 50
+                reason = "Force Buy (Above Mid Point)"
+                strategy_name = "Force Mode"
+            else:
+                direction = "SELL"
+                confidence = 50
+                reason = "Force Sell (Below Mid Point)"
+                strategy_name = "Force Mode"
+
         if direction == "BUY":
             sl = round(recent_low, 2)
             tp1 = round(current_price + (current_price - sl), 2)
@@ -76,8 +83,11 @@ def get_bos_signal():
         return "WAIT", 0, 0, 0, 0, "System Error", "N/A"
 
 # --- APP UI ---
+st.markdown("### ⚡ Trade Control")
+force_mode = st.checkbox("🔥 Force Signal (Ignore Breakout)") # Aa navu chhe
+
 with st.spinner('Analyzing Break of Structure...'):
-    direction, confidence, entry, sl, tp1, tp2, reason, strategy_name = get_bos_signal()
+    direction, confidence, entry, sl, tp1, tp2, reason, strategy_name = get_bos_signal(force=force_mode)
 
 # --- LIVE CHART ---
 live_chart_html = """
