@@ -5,7 +5,7 @@ import numpy as np
 from datetime import datetime, time
 import pytz
 from streamlit_autorefresh import st_autorefresh
-import yfinance as yf
+import requests
 
 # --- AUTO REFRESH (5 Minutes) ---
 st_autorefresh(interval=5 * 60 * 1000, limit=None, key="auto_refresh")
@@ -23,18 +23,37 @@ st.markdown("""
 st.markdown('<div class="title">🪙 Gold AI (BoS Live)</div>', unsafe_allow_html=True)
 st.markdown('<div class="subtitle">Exact Spot Price with Break of Structure</div>', unsafe_allow_html=True)
 
-# --- BOS STRATEGY (Yahoo Finance) ---
+# --- DATA FETCH (Biquote - MT5 Feed) ---
+def fetch_biquote_data(symbol, timeframe, count):
+    try:
+        # Biquote free API endpoint (MT5 ni j feed)
+        url = f"https://api.biquote.io/ohlc/{symbol}?interval={timeframe}&limit={count}"
+        res = requests.get(url, timeout=10).json()
+        
+        if 'data' not in res:
+            return pd.DataFrame()
+            
+        df = pd.DataFrame(res['data'])
+        df.columns = ['Time', 'Open', 'High', 'Low', 'Close', 'Volume']
+        df['Time'] = pd.to_datetime(df['Time'])
+        df.set_index('Time', inplace=True)
+        df.sort_index(inplace=True)
+        return df
+    except:
+        return pd.DataFrame()
+
+# --- BOS STRATEGY (Live Spot) ---
 def get_bos_signal(force=False):
     try:
-        df = yf.download("GC=F", period="60d", interval="15m", progress=False)
-        if isinstance(df.columns, pd.MultiIndex):
-            df.columns = df.columns.get_level_values(0)
-            
+        # Spot XAUUSD data
+        df = fetch_biquote_data("XAUUSD", "15m", 500)
+        
         if df.empty or len(df) < 50:
             return "WAIT", 0, 0, 0, 0, "Data Error", "N/A"
 
         current_price = round(float(df['Close'].iloc[-1]), 2)
 
+        # Last 20 Candles no High ane Low
         recent_high = float(df['High'].iloc[-20:-1].max())
         recent_low = float(df['Low'].iloc[-20:-1].min())
 
@@ -43,6 +62,7 @@ def get_bos_signal(force=False):
         reason = "Market condition not clear."
         strategy_name = "BoS Analysis"
 
+        # BoS Logic
         if current_price > recent_high:
             direction = "BUY"
             confidence = 85
@@ -54,7 +74,6 @@ def get_bos_signal(force=False):
             reason = f"Breakout Below {recent_low} (Bearish BoS)"
             strategy_name = "Break of Structure (Sell)"
         elif force: 
-            # FORCE MODE MA JYARE BREAKOUT NA HOY TYARE PAN SIGNAL AAPSHE
             if current_price > (recent_high + recent_low) / 2:
                 direction = "BUY"
                 confidence = 50
@@ -66,6 +85,7 @@ def get_bos_signal(force=False):
                 reason = "Force Sell (Below Mid Point)"
                 strategy_name = "Force Mode"
 
+        # Targets
         if direction == "BUY":
             sl = round(recent_low, 2)
             tp1 = round(current_price + (current_price - sl), 2)
@@ -84,9 +104,9 @@ def get_bos_signal(force=False):
 
 # --- APP UI ---
 st.markdown("### ⚡ Trade Control")
-force_mode = st.checkbox("🔥 Force Signal (Ignore Breakout)") # Aa navu chhe
+force_mode = st.checkbox("🔥 Force Signal (Ignore Breakout)")
 
-with st.spinner('Analyzing Break of Structure...'):
+with st.spinner('Analyzing Break of Structure (Spot)...'):
     direction, confidence, entry, sl, tp1, tp2, reason, strategy_name = get_bos_signal(force=force_mode)
 
 # --- LIVE CHART ---
