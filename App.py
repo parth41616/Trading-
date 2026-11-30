@@ -7,10 +7,8 @@ import pytz
 from streamlit_autorefresh import st_autorefresh
 import requests
 
-# --- AUTO REFRESH (1 Minute - Real Time mate) ---
+# --- AUTO REFRESH (1 Minute) ---
 st_autorefresh(interval=1 * 60 * 1000, limit=None, key="auto_refresh")
-
-TWELVE_DATA_KEY = '4c470e5fed854bbaa4b4c3a38a11499e'
 
 st.set_page_config(page_title="Gold AI (Live Trade)", page_icon="🪙", layout="centered")
 st.markdown("""
@@ -19,43 +17,40 @@ st.markdown("""
     .card { background-color: #1F2937; padding: 20px; border-radius: 15px; margin-bottom: 20px; border: 1px solid #374151; }
     .title { color: #FFD700; font-size: 24px; font-weight: bold; }
     .subtitle { color: #9CA3AF; font-size: 14px; }
-    .green-bg { background-color: #10B981; padding: 5px 10px; border-radius: 5px; color: white; font-weight: bold;}
-    .red-bg { background-color: #EF4444; padding: 5px 10px; border-radius: 5px; color: white; font-weight: bold;}
 </style>
 """, unsafe_allow_html=True)
 
-st.markdown('<div class="title">🪙 Gold AI (Real-Time Trade)</div>', unsafe_allow_html=True)
-st.markdown('<div class="subtitle">Entry, Exit & Stop Loss (Auto Update)</div>', unsafe_allow_html=True)
+st.markdown('<div class="title">🪙 Gold AI (Real-Time)</div>', unsafe_allow_html=True)
+st.markdown('<div class="subtitle">Exact Live Price & Trade Plan</div>', unsafe_allow_html=True)
 
-# --- DATA FETCH (Twelve Data - Spot XAU/USD) ---
-def fetch_twelvedata(symbol, interval, outputsize):
-    url = f"https://api.twelvedata.com/time_series?symbol={symbol}&interval={interval}&outputsize={outputsize}&apikey={TWELVE_DATA_KEY}"
+# --- DATA FETCH (Biquote - MT5 Feed) ---
+def fetch_biquote_data(symbol, timeframe, count):
     try:
-        response = requests.get(url, timeout=10)
-        data = response.json()
-        if data.get("status") != "error" and "values" in data:
-            df = pd.DataFrame(data["values"])
-            df = df.astype({'open': 'float', 'high': 'float', 'low': 'float', 'close': 'float'})
-            df['datetime'] = pd.to_datetime(df['datetime'])
-            df.set_index('datetime', inplace=True)
-            df.sort_index(inplace=True)
-            df.columns = ['Open', 'High', 'Low', 'Close', 'Volume']
-            return df
+        url = f"https://api.biquote.io/ohlc/{symbol}?interval={timeframe}&limit={count}"
+        res = requests.get(url, timeout=10).json()
+        
+        if 'data' not in res:
+            return pd.DataFrame()
+            
+        df = pd.DataFrame(res['data'])
+        df.columns = ['Time', 'Open', 'High', 'Low', 'Close', 'Volume']
+        df['Time'] = pd.to_datetime(df['Time'])
+        df.set_index('Time', inplace=True)
+        df.sort_index(inplace=True)
+        return df
     except:
-        pass
-    return pd.DataFrame()
+        return pd.DataFrame()
 
 # --- LIVE TRADE PLAN ---
 def get_trade_plan():
     try:
-        df = fetch_twelvedata("XAU/USD", "15min", 500)
+        df = fetch_biquote_data("XAUUSD", "15m", 500)
         
         if df.empty or len(df) < 50:
-            return "WAIT", 0, 0, 0, 0, "Data Error", "N/A"
+            return "WAIT", 0, 0, 0, 0, "Data Error (Biquote)", "N/A"
 
         current_price = round(float(df['Close'].iloc[-1]), 2)
 
-        # Last 20 Candles no High ane Low
         recent_high = float(df['High'].iloc[-20:-1].max())
         recent_low = float(df['Low'].iloc[-20:-1].min())
 
@@ -68,12 +63,12 @@ def get_trade_plan():
         if current_price > recent_high:
             direction = "BUY"
             confidence = 85
-            reason = f"Breakout Above {recent_high} (Bullish BoS)"
+            reason = f"Breakout Above {recent_high} (Bullish)"
             strategy_name = "Break of Structure (Buy)"
         elif current_price < recent_low:
             direction = "SELL"
             confidence = 85
-            reason = f"Breakout Below {recent_low} (Bearish BoS)"
+            reason = f"Breakout Below {recent_low} (Bearish)"
             strategy_name = "Break of Structure (Sell)"
 
         # Targets
@@ -140,5 +135,3 @@ st.markdown(f"""
     </div>
 </div>
 """, unsafe_allow_html=True)
-
-st.markdown('<div class="subtitle" style="text-align:center; margin-top:20px;">*Real-time data (Dar 1 minute e update thay chhe)*</div>', unsafe_allow_html=True)
