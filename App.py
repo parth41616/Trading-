@@ -5,7 +5,7 @@ import numpy as np
 from datetime import datetime
 import pytz
 from streamlit_autorefresh import st_autorefresh
-import yfinance as yf
+import requests
 
 # --- AUTO REFRESH (1 Minute) ---
 st_autorefresh(interval=1 * 60 * 1000, limit=None, key="auto_refresh")
@@ -23,7 +23,7 @@ st.markdown("""
 st.markdown('<div class="title">🪙 Gold AI (Real-Time)</div>', unsafe_allow_html=True)
 st.markdown('<div class="subtitle">Exact Live Price & Trade Plan</div>', unsafe_allow_html=True)
 
-# --- LIVE TRADE PLAN (Yahoo Finance) ---
+# --- LIVE TRADE PLAN (Biquote - MT5 Feed) ---
 def get_signal(force=False):
     direction = "WAIT"
     confidence = 0
@@ -34,18 +34,26 @@ def get_signal(force=False):
     reason = "System Safe Error"
 
     try:
-        # Spot Gold (XAUUSD) nu data
-        df = yf.download("XAUUSD=X", period="60d", interval="15m", progress=False)
+        # Biquote API (MT5 Feed)
+        url = "https://api.biquote.io/ohlc/XAUUSD?interval=15m&limit=500"
+        res = requests.get(url, timeout=10).json()
         
-        if isinstance(df.columns, pd.MultiIndex):
-            df.columns = df.columns.get_level_values(0)
-            
-        if df.empty or len(df) < 50:
-            return "WAIT", 0, 0, 0, 0, 0, "Data Error (Yahoo)"
+        if 'data' not in res or len(res['data']) < 50:
+            return "WAIT", 0, 0, 0, 0, 0, "Data Error (Biquote)"
+
+        df = pd.DataFrame(res['data'])
+        df.columns = ['Time', 'Open', 'High', 'Low', 'Close', 'Volume']
+        df['Time'] = pd.to_datetime(df['Time'])
+        df.set_index('Time', inplace=True)
+        df.sort_index(inplace=True)
 
         current_price = round(float(df['Close'].iloc[-1]), 2)
         recent_high = float(df['High'].iloc[-20:-1].max())
         recent_low = float(df['Low'].iloc[-20:-1].min())
+
+        direction = "WAIT"
+        confidence = 0
+        reason = "No clear trend"
 
         # BoS Logic
         if current_price > recent_high:
@@ -57,7 +65,6 @@ def get_signal(force=False):
             confidence = 85
             reason = f"Breakout Below {recent_low} (Bearish)"
         elif force:
-            # Force Mode ma jyare breakout na hoy tyare pan signal aape
             if current_price > (recent_high + recent_low) / 2:
                 direction = "BUY"
                 confidence = 50
