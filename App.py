@@ -5,7 +5,7 @@ import numpy as np
 from datetime import datetime
 import pytz
 from streamlit_autorefresh import st_autorefresh
-import requests
+import yfinance as yf
 
 # --- AUTO REFRESH (1 Minute) ---
 st_autorefresh(interval=1 * 60 * 1000, limit=None, key="auto_refresh")
@@ -24,69 +24,76 @@ st.markdown("""
 st.markdown('<div class="title">🪙 Gold AI (Pro Trader)</div>', unsafe_allow_html=True)
 st.markdown('<div class="subtitle">Liquidity, HTF Trend & Risk Management</div>', unsafe_allow_html=True)
 
-# --- DATA FETCH (Biquote) ---
-def fetch_biquote(symbol, interval, limit):
+# --- DATA FETCH (Yahoo Finance) ---
+def fetch_yahoo(symbol, interval, period):
     try:
-        url = f"https://api.biquote.io/ohlc/{symbol}?interval={interval}&limit={limit}"
-        res = requests.get(url, timeout=10).json()
-        if 'data' not in res: return pd.DataFrame()
-        df = pd.DataFrame(res['data'])
-        df.columns = ['Time', 'Open', 'High', 'Low', 'Close', 'Volume']
-        df['Time'] = pd.to_datetime(df['Time'])
-        df.set_index('Time', inplace=True)
-        df.sort_index(inplace=True)
+        df = yf.download(symbol, period=period, interval=interval, progress=False)
+        if isinstance(df.columns, pd.MultiIndex):
+            df.columns = df.columns.get_level_values(0)
         return df
     except:
         return pd.DataFrame()
 
 # --- PRO TRADER LOGIC ---
 def get_pro_signal():
-    # 1. HTF Trend (H4 ane D1) mate data
-    df_d1 = fetch_biquote("XAUUSD", "1d", 50)
-    df_h4 = fetch_biquote("XAUUSD", "4h", 100)
-    df_m15 = fetch_biquote("XAUUSD", "15m", 200)
-
-    if df_d1.empty or df_h4.empty or df_m15.empty:
-        return "WAIT", 0, 0, 0, 0, 0, "Data Error", "N/A", "N/A"
-
-    # 2. D1 ane H4 Trend Check (Higher Timeframe)
-    d1_trend = "UP" if df_d1['Close'].iloc[-1] > df_d1['SMA_50'].iloc[-1] else "DOWN"
-    h4_trend = "UP" if df_h4['Close'].iloc[-1] > df_h4['SMA_50'].iloc[-1] else "DOWN"
-
-    # 3. Liquidity Zones (Recent High/Low)
-    recent_high = round(float(df_m15['High'].iloc[-20:].max()), 2)
-    recent_low = round(float(df_m15['Low'].iloc[-20:].min()), 2)
-    current_price = round(float(df_m15['Close'].iloc[-1]), 2)
-
+    # Default safe values (crash na thay)
     direction = "WAIT"
     confidence = 0
-    reason = "Market condition not clear."
-    
-    # 4. Pro Logic (HTF Trend + Liquidity Break)
-    if current_price > recent_high and h4_trend == "UP" and d1_trend == "UP":
-        direction = "BUY"
-        confidence = 90
-        reason = f"Bullish Liquidity Break (H4 + D1 Trend Up)"
-    elif current_price < recent_low and h4_trend == "DOWN" and d1_trend == "DOWN":
-        direction = "SELL"
-        confidence = 90
-        reason = f"Bearish Liquidity Break (H4 + D1 Trend Down)"
-    else:
-        reason = f"WAIT: Price inside range or HTF mismatch"
+    entry = 0
+    sl = 0
+    tp1 = 0
+    tp2 = 0
+    reason = "System Safe Error"
+    h4_trend = "N/A"
+    d1_trend = "N/A"
 
-    # 5. Targets (Liquidity based)
-    if direction == "BUY":
-        sl = round(recent_low, 2)
-        tp1 = round(current_price + (current_price - sl), 2)
-        tp2 = round(current_price + (current_price - sl) * 1.5, 2)
-    elif direction == "SELL":
-        sl = round(recent_high, 2)
-        tp1 = round(current_price - (sl - current_price), 2)
-        tp2 = round(current_price - (sl - current_price) * 1.5, 2)
-    else:
-        sl, tp1, tp2 = 0, 0, 0
+    try:
+        # 1. Data Fetch
+        df_d1 = fetch_yahoo("XAUUSD=X", "1d", "1y")
+        df_h4 = fetch_yahoo("XAUUSD=X", "1h", "1mo") # Yahoo ma direct 4H nathi, 1H thi adjust
+        df_m15 = fetch_yahoo("XAUUSD=X", "15m", "5d")
 
-    return direction, confidence, current_price, sl, tp1, tp2, reason, h4_trend, d1_trend
+        if df_d1.empty or df_h4.empty or df_m15.empty:
+            return direction, confidence, entry, sl, tp1, tp2, "Data Error (Yahoo)", h4_trend, d1_trend
+
+        # 2. HTF Trend (SMA 50 based)
+        d1_sma = df_d1['Close'].rolling(window=50).mean()
+        d1_trend = "UP" if df_d1['Close'].iloc[-1] > d1_sma.iloc[-1] else "DOWN"
+
+        h4_sma = df_h4['Close'].rolling(window=50).mean()
+        h4_trend = "UP" if df_h4['Close'].iloc[-1] > h4_sma.iloc[-1] else "DOWN"
+
+        # 3. Liquidity Zones (Recent High/Low)
+        current_price = round(float(df_m15['Close'].iloc[-1]), 2)
+        recent_high = round(float(df_m15['High'].iloc[-20:].max()), 2)
+        recent_low = round(float(df_m15['Low'].iloc[-20:].min()), 2)
+
+        # 4. Pro Logic (Trend + Liquidity)
+        if current_price > recent_high and h4_trend == "UP" and d1_trend == "UP":
+            direction = "BUY"
+            confidence = 90
+            reason = "Bullish Liquidity Break (Trend Aligned)"
+        elif current_price < recent_low and h4_trend == "DOWN" and d1_trend == "DOWN":
+            direction = "SELL"
+            confidence = 90
+            reason = "Bearish Liquidity Break (Trend Aligned)"
+        else:
+            reason = "WAIT: Price inside range or HTF mismatch"
+
+        # 5. Targets
+        if direction == "BUY":
+            sl = round(recent_low, 2)
+            tp1 = round(current_price + (current_price - sl), 2)
+            tp2 = round(current_price + (current_price - sl) * 1.5, 2)
+        elif direction == "SELL":
+            sl = round(recent_high, 2)
+            tp1 = round(current_price - (sl - current_price), 2)
+            tp2 = round(current_price - (sl - current_price) * 1.5, 2)
+
+        return direction, confidence, current_price, sl, tp1, tp2, reason, h4_trend, d1_trend
+
+    except Exception:
+        return direction, confidence, entry, sl, tp1, tp2, reason, h4_trend, d1_trend
 
 # --- APP UI ---
 with st.spinner('Analyzing Liquidity & HTF Trends...'):
@@ -103,25 +110,6 @@ live_chart_html = """
 """
 components.html(live_chart_html, height=200)
 
-# --- NEWS ALERT (Optional) ---
-@st.cache_data(ttl=3600)
-def check_news():
-    # Ahiya US High Impact News check kariye (ForexFactory)
-    try:
-        url = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
-        res = requests.get(url, timeout=10).json()
-        for item in res:
-            if item['country'] == 'USD' and item['impact'] == 'High':
-                return True, item['title']
-    except:
-        pass
-    return False, ""
-
-news_alert, news_title = check_news()
-
-if news_alert:
-    st.markdown(f'<div class="card" style="border-color: #EF4444;"><span class="alert-red">🚨 HIGH IMPACT NEWS: {news_title}</span><br><span style="color: #9CA3AF; font-size:12px;">Pro Traders avoid trading during this time.</span></div>', unsafe_allow_html=True)
-
 # --- SIGNAL CARD ---
 color = '#10B981' if direction == 'BUY' else '#EF4444' if direction == 'SELL' else '#FFD700'
 
@@ -136,7 +124,7 @@ st.markdown(f"""
     
     <div style="display: flex; justify-content: space-between; gap: 10px; margin-top: 10px;">
         <div style="background-color: #111827; padding: 10px; border-radius: 8px; text-align: center; flex: 1;">
-            <div style="color: #9CA3AF; font-size: 12px;">H4 Trend</div>
+            <div style="color: #9CA3AF; font-size: 12px;">1H Trend</div>
             <div style="color: {'#10B981' if h4_trend == 'UP' else '#EF4444'}; font-size: 14px; font-weight: bold;">{h4_trend}</div>
         </div>
         <div style="background-color: #111827; padding: 10px; border-radius: 8px; text-align: center; flex: 1;">
