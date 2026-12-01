@@ -26,22 +26,13 @@ st.markdown("""
 st.markdown('<div class="title">🪙 Gold AI (Pro Trader)</div>', unsafe_allow_html=True)
 st.markdown('<div class="subtitle">Liquidity, HTF Trend & Smart Fallback</div>', unsafe_allow_html=True)
 
-# --- CORS PROXY FETCH (Bypass Block) ---
-def fetch_with_proxy(url):
-    try:
-        # allorigins proxy vapri ne block bypass kariye
-        proxy_url = f"https://api.allorigins.win/raw?url={url}"
-        res = requests.get(proxy_url, timeout=10).json()
-        return res
-    except:
-        return None
-
-# --- SMART DATA FETCH ---
+# --- SMART DATA FETCH (Bypass Block with Fast Proxy) ---
 def fetch_smart_data(symbol, interval, limit):
-    # 1. Twelve Data (Tamari Key)
+    # 1. Twelve Data (Fast Proxy)
     try:
         url = f"https://api.twelvedata.com/time_series?symbol={symbol}&interval={interval}&outputsize={limit}&apikey={TWELVE_DATA_KEY}"
-        res = fetch_with_proxy(url)
+        proxy_url = f"https://corsproxy.io/?{url}"
+        res = requests.get(proxy_url, timeout=5).json()
         if res and res.get("status") != "error" and "values" in res:
             df = pd.DataFrame(res["values"])
             df = df.astype({'open': 'float', 'high': 'float', 'low': 'float', 'close': 'float'})
@@ -52,20 +43,7 @@ def fetch_smart_data(symbol, interval, limit):
             return df, "Twelve Data"
     except: pass
 
-    # 2. Biquote (MT5 Feed)
-    try:
-        url = f"https://api.biquote.io/ohlc/{symbol}?interval={interval}&limit={limit}"
-        res = fetch_with_proxy(url)
-        if res and 'data' in res and len(res['data']) > 0:
-            df = pd.DataFrame(res['data'])
-            df.columns = ['Time', 'Open', 'High', 'Low', 'Close', 'Volume']
-            df['Time'] = pd.to_datetime(df['Time'])
-            df.set_index('Time', inplace=True)
-            df.sort_index(inplace=True)
-            return df, "Biquote"
-    except: pass
-
-    # 3. Yahoo Finance (Fallback)
+    # 2. Yahoo Finance (Direct Fallback)
     try:
         yf_interval = "15m" if interval == "15min" else "1d"
         df = yf.download(f"{symbol}=X", period="60d", interval=yf_interval, progress=False)
@@ -98,7 +76,7 @@ def get_pro_signal():
         data_source = src_m15
 
         if df_d1.empty or df_h4.empty or df_m15.empty:
-            return direction, confidence, entry, sl, tp1, tp2, "All APIs Failed", h4_trend, d1_trend, data_source
+            return direction, confidence, entry, sl, tp1, tp2, "Data Error (All)", h4_trend, d1_trend, data_source
 
         # Trend Check
         d1_trend = "UP" if df_d1['Close'].iloc[-1] > df_d1['Close'].rolling(window=min(50, len(df_d1))).mean().iloc[-1] else "DOWN"
@@ -135,7 +113,7 @@ def get_pro_signal():
         return direction, confidence, entry, sl, tp1, tp2, reason, h4_trend, d1_trend, data_source
 
 # --- APP UI ---
-with st.spinner('Fetching via Smart Proxy...'):
+with st.spinner('Fetching Data...'):
     direction, confidence, entry, sl, tp1, tp2, reason, h4_trend, d1_trend, data_source = get_pro_signal()
 
 # --- LIVE CHART ---
