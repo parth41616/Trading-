@@ -13,7 +13,7 @@ st_autorefresh(interval=1 * 60 * 1000, limit=None, key="auto_refresh")
 
 TWELVE_DATA_KEY = '4c470e5fed854bbaa4b4c3a38a11499e'
 
-st.set_page_config(page_title="Gold AI (Combined)", page_icon="🪙", layout="centered")
+st.set_page_config(page_title="Gold AI (Pro Trader)", page_icon="🪙", layout="centered")
 st.markdown("""
 <style>
     .stApp { background-color: #111827; color: white; }
@@ -23,29 +23,26 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-st.markdown('<div class="title">🪙 Gold AI (Combined Data)</div>', unsafe_allow_html=True)
-st.markdown('<div class="subtitle">Auto Fallback: Biquote > Twelve Data > Yahoo > XAUS</div>', unsafe_allow_html=True)
+st.markdown('<div class="title">🪙 Gold AI (Pro Trader)</div>', unsafe_allow_html=True)
+st.markdown('<div class="subtitle">Liquidity, HTF Trend & Smart Fallback</div>', unsafe_allow_html=True)
 
-# --- COMBINED DATA FETCH (Fallback Logic) ---
-def fetch_combined_data(symbol, interval, count):
-    # 1. Biquote API (MT5 Feed)
+# --- CORS PROXY FETCH (Bypass Block) ---
+def fetch_with_proxy(url):
     try:
-        url = f"https://api.biquote.io/ohlc/{symbol}?interval={interval}&limit={count}"
-        res = requests.get(url, timeout=5).json()
-        if 'data' in res and len(res['data']) > 0:
-            df = pd.DataFrame(res['data'])
-            df.columns = ['Time', 'Open', 'High', 'Low', 'Close', 'Volume']
-            df['Time'] = pd.to_datetime(df['Time'])
-            df.set_index('Time', inplace=True)
-            df.sort_index(inplace=True)
-            return df, "Biquote"
-    except: pass
+        # allorigins proxy vapri ne block bypass kariye
+        proxy_url = f"https://api.allorigins.win/raw?url={url}"
+        res = requests.get(proxy_url, timeout=10).json()
+        return res
+    except:
+        return None
 
-    # 2. Twelve Data API
+# --- SMART DATA FETCH ---
+def fetch_smart_data(symbol, interval, limit):
+    # 1. Twelve Data (Tamari Key)
     try:
-        url = f"https://api.twelvedata.com/time_series?symbol={symbol}&interval={interval}&outputsize={count}&apikey={TWELVE_DATA_KEY}"
-        res = requests.get(url, timeout=5).json()
-        if res.get("status") != "error" and "values" in res:
+        url = f"https://api.twelvedata.com/time_series?symbol={symbol}&interval={interval}&outputsize={limit}&apikey={TWELVE_DATA_KEY}"
+        res = fetch_with_proxy(url)
+        if res and res.get("status") != "error" and "values" in res:
             df = pd.DataFrame(res["values"])
             df = df.astype({'open': 'float', 'high': 'float', 'low': 'float', 'close': 'float'})
             df['datetime'] = pd.to_datetime(df['datetime'])
@@ -55,29 +52,32 @@ def fetch_combined_data(symbol, interval, count):
             return df, "Twelve Data"
     except: pass
 
-    # 3. Yahoo Finance API
+    # 2. Biquote (MT5 Feed)
+    try:
+        url = f"https://api.biquote.io/ohlc/{symbol}?interval={interval}&limit={limit}"
+        res = fetch_with_proxy(url)
+        if res and 'data' in res and len(res['data']) > 0:
+            df = pd.DataFrame(res['data'])
+            df.columns = ['Time', 'Open', 'High', 'Low', 'Close', 'Volume']
+            df['Time'] = pd.to_datetime(df['Time'])
+            df.set_index('Time', inplace=True)
+            df.sort_index(inplace=True)
+            return df, "Biquote"
+    except: pass
+
+    # 3. Yahoo Finance (Fallback)
     try:
         yf_interval = "15m" if interval == "15min" else "1d"
         df = yf.download(f"{symbol}=X", period="60d", interval=yf_interval, progress=False)
         if isinstance(df.columns, pd.MultiIndex):
             df.columns = df.columns.get_level_values(0)
         if not df.empty:
-            return df[['Open', 'High', 'Low', 'Close', 'Volume']], "Yahoo Finance"
+            return df[['Open', 'High', 'Low', 'Close', 'Volume']], "Yahoo"
     except: pass
 
-    # 4. XAUS API (Last Resort)
-    try:
-        url = "https://xaus.com/api/v1/spot"
-        res = requests.get(url, timeout=5).json()
-        if 'price' in res:
-            # Fakt price male chhe, etle single candle banavvu padse
-            df = pd.DataFrame([{'Open': res['price'], 'High': res['price'], 'Low': res['price'], 'Close': res['price'], 'Volume': 0}])
-            return df, "XAUS API"
-    except: pass
+    return pd.DataFrame(), "Failed"
 
-    return pd.DataFrame(), "None"
-
-# --- PRO TRADER LOGIC ---
+# --- PRO LOGIC ---
 def get_pro_signal():
     direction = "WAIT"
     confidence = 0
@@ -91,28 +91,24 @@ def get_pro_signal():
     data_source = "None"
 
     try:
-        # Combined Data Fetch
-        df_d1, src_d1 = fetch_combined_data("XAUUSD", "1d", 50)
-        df_h4, src_h4 = fetch_combined_data("XAUUSD", "4h", 100)
-        df_m15, src_m15 = fetch_combined_data("XAUUSD", "15m", 200)
+        df_d1, src_d1 = fetch_smart_data("XAU/USD", "1day", 50)
+        df_h4, src_h4 = fetch_smart_data("XAU/USD", "4h", 100)
+        df_m15, src_m15 = fetch_smart_data("XAU/USD", "15min", 200)
         
-        data_source = f"{src_m15}" # Mainly M15 source
+        data_source = src_m15
 
         if df_d1.empty or df_h4.empty or df_m15.empty:
             return direction, confidence, entry, sl, tp1, tp2, "All APIs Failed", h4_trend, d1_trend, data_source
 
-        # Trend Logic
-        d1_sma = df_d1['Close'].rolling(window=min(50, len(df_d1))).mean().iloc[-1]
-        d1_trend = "UP" if df_d1['Close'].iloc[-1] > d1_sma else "DOWN"
-
-        h4_sma = df_h4['Close'].rolling(window=min(50, len(df_h4))).mean().iloc[-1]
-        h4_trend = "UP" if df_h4['Close'].iloc[-1] > h4_sma else "DOWN"
+        # Trend Check
+        d1_trend = "UP" if df_d1['Close'].iloc[-1] > df_d1['Close'].rolling(window=min(50, len(df_d1))).mean().iloc[-1] else "DOWN"
+        h4_trend = "UP" if df_h4['Close'].iloc[-1] > df_h4['Close'].rolling(window=min(50, len(df_h4))).mean().iloc[-1] else "DOWN"
 
         current_price = round(float(df_m15['Close'].iloc[-1]), 2)
         recent_high = round(float(df_m15['High'].iloc[-20:].max()), 2)
         recent_low = round(float(df_m15['Low'].iloc[-20:].min()), 2)
 
-        # Pro Logic
+        # Logic
         if current_price > recent_high and h4_trend == "UP" and d1_trend == "UP":
             direction = "BUY"
             confidence = 90
@@ -139,7 +135,7 @@ def get_pro_signal():
         return direction, confidence, entry, sl, tp1, tp2, reason, h4_trend, d1_trend, data_source
 
 # --- APP UI ---
-with st.spinner('Fetching from Combined APIs...'):
+with st.spinner('Fetching via Smart Proxy...'):
     direction, confidence, entry, sl, tp1, tp2, reason, h4_trend, d1_trend, data_source = get_pro_signal()
 
 # --- LIVE CHART ---
