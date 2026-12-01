@@ -24,8 +24,7 @@ st.markdown('<div class="title">🪙 Gold AI (Real-Time)</div>', unsafe_allow_ht
 st.markdown('<div class="subtitle">Exact Live Price & Trade Plan</div>', unsafe_allow_html=True)
 
 # --- LIVE TRADE PLAN (Yahoo Finance) ---
-def get_signal():
-    # Default safe values (jethi error na aave)
+def get_signal(force=False):
     direction = "WAIT"
     confidence = 0
     entry = 0
@@ -35,20 +34,20 @@ def get_signal():
     reason = "System Safe Error"
 
     try:
+        # Spot Gold (XAUUSD) nu data
         df = yf.download("XAUUSD=X", period="60d", interval="15m", progress=False)
         
         if isinstance(df.columns, pd.MultiIndex):
             df.columns = df.columns.get_level_values(0)
             
         if df.empty or len(df) < 50:
-            return "WAIT", 0, 0, 0, 0, 0, "Data Limit / Market Closed"
+            return "WAIT", 0, 0, 0, 0, 0, "Data Error (Yahoo)"
 
         current_price = round(float(df['Close'].iloc[-1]), 2)
         recent_high = float(df['High'].iloc[-20:-1].max())
         recent_low = float(df['Low'].iloc[-20:-1].min())
 
-        reason = "No clear trend"
-
+        # BoS Logic
         if current_price > recent_high:
             direction = "BUY"
             confidence = 85
@@ -57,7 +56,18 @@ def get_signal():
             direction = "SELL"
             confidence = 85
             reason = f"Breakout Below {recent_low} (Bearish)"
+        elif force:
+            # Force Mode ma jyare breakout na hoy tyare pan signal aape
+            if current_price > (recent_high + recent_low) / 2:
+                direction = "BUY"
+                confidence = 50
+                reason = "Force Buy (Above Mid)"
+            else:
+                direction = "SELL"
+                confidence = 50
+                reason = "Force Sell (Below Mid)"
 
+        # Targets
         if direction == "BUY":
             sl = round(recent_low, 2)
             tp1 = round(current_price + (current_price - sl), 2)
@@ -73,8 +83,11 @@ def get_signal():
         return direction, confidence, entry, sl, tp1, tp2, reason
 
 # --- APP UI ---
+st.markdown("### ⚡ Trade Control")
+force_mode = st.checkbox("🔥 Force Signal (Instant Entry)")
+
 with st.spinner('Fetching Live Price & Strategy...'):
-    direction, confidence, entry, sl, tp1, tp2, reason = get_signal()
+    direction, confidence, entry, sl, tp1, tp2, reason = get_signal(force=force_mode)
 
 # --- LIVE CHART ---
 live_chart_html = """
