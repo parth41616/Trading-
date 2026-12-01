@@ -5,12 +5,12 @@ import numpy as np
 from datetime import datetime
 import pytz
 from streamlit_autorefresh import st_autorefresh
-import requests
+import yfinance as yf
 
 # --- AUTO REFRESH (1 Minute) ---
 st_autorefresh(interval=1 * 60 * 1000, limit=None, key="auto_refresh")
 
-st.set_page_config(page_title="Gold AI (Real-Time)", page_icon="🪙", layout="centered")
+st.set_page_config(page_title="Gold AI (Live)", page_icon="🪙", layout="centered")
 st.markdown("""
 <style>
     .stApp { background-color: #111827; color: white; }
@@ -20,11 +20,12 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-st.markdown('<div class="title">🪙 Gold AI (Real-Time)</div>', unsafe_allow_html=True)
-st.markdown('<div class="subtitle">Exact Live Price & Trade Plan</div>', unsafe_allow_html=True)
+st.markdown('<div class="title">🪙 Gold AI (Live 1M)</div>', unsafe_allow_html=True)
+st.markdown('<div class="subtitle">Entry Nearest to Current Price</div>', unsafe_allow_html=True)
 
-# --- LIVE TRADE PLAN (Biquote - MT5 Feed) ---
-def get_signal(force=False):
+# --- LIVE TRADE PLAN (1 Minute Data) ---
+def get_signal():
+    # Default Safe Values
     direction = "WAIT"
     confidence = 0
     entry = 0
@@ -34,55 +35,36 @@ def get_signal(force=False):
     reason = "System Safe Error"
 
     try:
-        # Biquote API (MT5 Feed)
-        url = "https://api.biquote.io/ohlc/XAUUSD?interval=15m&limit=500"
-        res = requests.get(url, timeout=10).json()
+        # 1-Minute Data (Live price ni bilkul najik)
+        df = yf.download("XAUUSD=X", period="5d", interval="1m", progress=False)
         
-        if 'data' not in res or len(res['data']) < 50:
-            return "WAIT", 0, 0, 0, 0, 0, "Data Error (Biquote)"
-
-        df = pd.DataFrame(res['data'])
-        df.columns = ['Time', 'Open', 'High', 'Low', 'Close', 'Volume']
-        df['Time'] = pd.to_datetime(df['Time'])
-        df.set_index('Time', inplace=True)
-        df.sort_index(inplace=True)
+        if isinstance(df.columns, pd.MultiIndex):
+            df.columns = df.columns.get_level_values(0)
+            
+        if df.empty or len(df) < 20:
+            return "WAIT", 0, 0, 0, 0, 0, "Data Error (Yahoo)"
 
         current_price = round(float(df['Close'].iloc[-1]), 2)
-        recent_high = float(df['High'].iloc[-20:-1].max())
-        recent_low = float(df['Low'].iloc[-20:-1].min())
 
-        direction = "WAIT"
-        confidence = 0
-        reason = "No clear trend"
-
-        # BoS Logic
-        if current_price > recent_high:
+        # Force Buy/Sell based on current price (No Wait)
+        if current_price > (df['Close'].iloc[-2] + df['Close'].iloc[-3]) / 2:
             direction = "BUY"
-            confidence = 85
-            reason = f"Breakout Above {recent_high} (Bullish)"
-        elif current_price < recent_low:
+            reason = "Force Buy (Price Rising)"
+        else:
             direction = "SELL"
-            confidence = 85
-            reason = f"Breakout Below {recent_low} (Bearish)"
-        elif force:
-            if current_price > (recent_high + recent_low) / 2:
-                direction = "BUY"
-                confidence = 50
-                reason = "Force Buy (Above Mid)"
-            else:
-                direction = "SELL"
-                confidence = 50
-                reason = "Force Sell (Below Mid)"
+            reason = "Force Sell (Price Falling)"
 
-        # Targets
+        confidence = 75 # Fixed confidence for force mode
+
+        # SL ane TP (Live price par thi j calculate)
         if direction == "BUY":
-            sl = round(recent_low, 2)
-            tp1 = round(current_price + (current_price - sl), 2)
-            tp2 = round(current_price + (current_price - sl) * 1.5, 2)
-        elif direction == "SELL":
-            sl = round(recent_high, 2)
-            tp1 = round(current_price - (sl - current_price), 2)
-            tp2 = round(current_price - (sl - current_price) * 1.5, 2)
+            sl = round(current_price - 5.0, 2)
+            tp1 = round(current_price + 7.0, 2)
+            tp2 = round(current_price + 10.0, 2)
+        else:
+            sl = round(current_price + 5.0, 2)
+            tp1 = round(current_price - 7.0, 2)
+            tp2 = round(current_price - 10.0, 2)
 
         return direction, confidence, current_price, sl, tp1, tp2, reason
 
@@ -90,11 +72,8 @@ def get_signal(force=False):
         return direction, confidence, entry, sl, tp1, tp2, reason
 
 # --- APP UI ---
-st.markdown("### ⚡ Trade Control")
-force_mode = st.checkbox("🔥 Force Signal (Instant Entry)")
-
-with st.spinner('Fetching Live Price & Strategy...'):
-    direction, confidence, entry, sl, tp1, tp2, reason = get_signal(force=force_mode)
+with st.spinner('Fetching Live Price...'):
+    direction, confidence, entry, sl, tp1, tp2, reason = get_signal()
 
 # --- LIVE CHART ---
 live_chart_html = """
