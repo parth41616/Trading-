@@ -5,38 +5,80 @@ import numpy as np
 from datetime import datetime
 import pytz
 from streamlit_autorefresh import st_autorefresh
+import requests
 import yfinance as yf
 
 # --- AUTO REFRESH (1 Minute) ---
 st_autorefresh(interval=1 * 60 * 1000, limit=None, key="auto_refresh")
 
-st.set_page_config(page_title="Gold AI (Pro Trader)", page_icon="🪙", layout="centered")
+TWELVE_DATA_KEY = '4c470e5fed854bbaa4b4c3a38a11499e'
+
+st.set_page_config(page_title="Gold AI (Combined)", page_icon="🪙", layout="centered")
 st.markdown("""
 <style>
     .stApp { background-color: #111827; color: white; }
     .card { background-color: #1F2937; padding: 20px; border-radius: 15px; margin-bottom: 20px; border: 1px solid #374151; }
     .title { color: #FFD700; font-size: 24px; font-weight: bold; }
     .subtitle { color: #9CA3AF; font-size: 14px; }
-    .alert-red { color: #EF4444; font-weight: bold; }
 </style>
 """, unsafe_allow_html=True)
 
-st.markdown('<div class="title">🪙 Gold AI (Pro Trader)</div>', unsafe_allow_html=True)
-st.markdown('<div class="subtitle">Liquidity, HTF Trend & Risk Management</div>', unsafe_allow_html=True)
+st.markdown('<div class="title">🪙 Gold AI (Combined Data)</div>', unsafe_allow_html=True)
+st.markdown('<div class="subtitle">Auto Fallback: Biquote > Twelve Data > Yahoo > XAUS</div>', unsafe_allow_html=True)
 
-# --- DATA FETCH (Yahoo Finance) ---
-def fetch_yahoo(symbol, interval, period):
+# --- COMBINED DATA FETCH (Fallback Logic) ---
+def fetch_combined_data(symbol, interval, count):
+    # 1. Biquote API (MT5 Feed)
     try:
-        df = yf.download(symbol, period=period, interval=interval, progress=False)
+        url = f"https://api.biquote.io/ohlc/{symbol}?interval={interval}&limit={count}"
+        res = requests.get(url, timeout=5).json()
+        if 'data' in res and len(res['data']) > 0:
+            df = pd.DataFrame(res['data'])
+            df.columns = ['Time', 'Open', 'High', 'Low', 'Close', 'Volume']
+            df['Time'] = pd.to_datetime(df['Time'])
+            df.set_index('Time', inplace=True)
+            df.sort_index(inplace=True)
+            return df, "Biquote"
+    except: pass
+
+    # 2. Twelve Data API
+    try:
+        url = f"https://api.twelvedata.com/time_series?symbol={symbol}&interval={interval}&outputsize={count}&apikey={TWELVE_DATA_KEY}"
+        res = requests.get(url, timeout=5).json()
+        if res.get("status") != "error" and "values" in res:
+            df = pd.DataFrame(res["values"])
+            df = df.astype({'open': 'float', 'high': 'float', 'low': 'float', 'close': 'float'})
+            df['datetime'] = pd.to_datetime(df['datetime'])
+            df.set_index('datetime', inplace=True)
+            df.sort_index(inplace=True)
+            df.columns = ['Open', 'High', 'Low', 'Close', 'Volume']
+            return df, "Twelve Data"
+    except: pass
+
+    # 3. Yahoo Finance API
+    try:
+        yf_interval = "15m" if interval == "15min" else "1d"
+        df = yf.download(f"{symbol}=X", period="60d", interval=yf_interval, progress=False)
         if isinstance(df.columns, pd.MultiIndex):
             df.columns = df.columns.get_level_values(0)
-        return df
-    except:
-        return pd.DataFrame()
+        if not df.empty:
+            return df[['Open', 'High', 'Low', 'Close', 'Volume']], "Yahoo Finance"
+    except: pass
+
+    # 4. XAUS API (Last Resort)
+    try:
+        url = "https://xaus.com/api/v1/spot"
+        res = requests.get(url, timeout=5).json()
+        if 'price' in res:
+            # Fakt price male chhe, etle single candle banavvu padse
+            df = pd.DataFrame([{'Open': res['price'], 'High': res['price'], 'Low': res['price'], 'Close': res['price'], 'Volume': 0}])
+            return df, "XAUS API"
+    except: pass
+
+    return pd.DataFrame(), "None"
 
 # --- PRO TRADER LOGIC ---
 def get_pro_signal():
-    # Default safe values (crash na thay)
     direction = "WAIT"
     confidence = 0
     entry = 0
@@ -46,29 +88,31 @@ def get_pro_signal():
     reason = "System Safe Error"
     h4_trend = "N/A"
     d1_trend = "N/A"
+    data_source = "None"
 
     try:
-        # 1. Data Fetch
-        df_d1 = fetch_yahoo("XAUUSD=X", "1d", "1y")
-        df_h4 = fetch_yahoo("XAUUSD=X", "1h", "1mo") # Yahoo ma direct 4H nathi, 1H thi adjust
-        df_m15 = fetch_yahoo("XAUUSD=X", "15m", "5d")
+        # Combined Data Fetch
+        df_d1, src_d1 = fetch_combined_data("XAUUSD", "1d", 50)
+        df_h4, src_h4 = fetch_combined_data("XAUUSD", "4h", 100)
+        df_m15, src_m15 = fetch_combined_data("XAUUSD", "15m", 200)
+        
+        data_source = f"{src_m15}" # Mainly M15 source
 
         if df_d1.empty or df_h4.empty or df_m15.empty:
-            return direction, confidence, entry, sl, tp1, tp2, "Data Error (Yahoo)", h4_trend, d1_trend
+            return direction, confidence, entry, sl, tp1, tp2, "All APIs Failed", h4_trend, d1_trend, data_source
 
-        # 2. HTF Trend (SMA 50 based)
-        d1_sma = df_d1['Close'].rolling(window=50).mean()
-        d1_trend = "UP" if df_d1['Close'].iloc[-1] > d1_sma.iloc[-1] else "DOWN"
+        # Trend Logic
+        d1_sma = df_d1['Close'].rolling(window=min(50, len(df_d1))).mean().iloc[-1]
+        d1_trend = "UP" if df_d1['Close'].iloc[-1] > d1_sma else "DOWN"
 
-        h4_sma = df_h4['Close'].rolling(window=50).mean()
-        h4_trend = "UP" if df_h4['Close'].iloc[-1] > h4_sma.iloc[-1] else "DOWN"
+        h4_sma = df_h4['Close'].rolling(window=min(50, len(df_h4))).mean().iloc[-1]
+        h4_trend = "UP" if df_h4['Close'].iloc[-1] > h4_sma else "DOWN"
 
-        # 3. Liquidity Zones (Recent High/Low)
         current_price = round(float(df_m15['Close'].iloc[-1]), 2)
         recent_high = round(float(df_m15['High'].iloc[-20:].max()), 2)
         recent_low = round(float(df_m15['Low'].iloc[-20:].min()), 2)
 
-        # 4. Pro Logic (Trend + Liquidity)
+        # Pro Logic
         if current_price > recent_high and h4_trend == "UP" and d1_trend == "UP":
             direction = "BUY"
             confidence = 90
@@ -80,7 +124,6 @@ def get_pro_signal():
         else:
             reason = "WAIT: Price inside range or HTF mismatch"
 
-        # 5. Targets
         if direction == "BUY":
             sl = round(recent_low, 2)
             tp1 = round(current_price + (current_price - sl), 2)
@@ -90,14 +133,14 @@ def get_pro_signal():
             tp1 = round(current_price - (sl - current_price), 2)
             tp2 = round(current_price - (sl - current_price) * 1.5, 2)
 
-        return direction, confidence, current_price, sl, tp1, tp2, reason, h4_trend, d1_trend
+        return direction, confidence, current_price, sl, tp1, tp2, reason, h4_trend, d1_trend, data_source
 
     except Exception:
-        return direction, confidence, entry, sl, tp1, tp2, reason, h4_trend, d1_trend
+        return direction, confidence, entry, sl, tp1, tp2, reason, h4_trend, d1_trend, data_source
 
 # --- APP UI ---
-with st.spinner('Analyzing Liquidity & HTF Trends...'):
-    direction, confidence, entry, sl, tp1, tp2, reason, h4_trend, d1_trend = get_pro_signal()
+with st.spinner('Fetching from Combined APIs...'):
+    direction, confidence, entry, sl, tp1, tp2, reason, h4_trend, d1_trend, data_source = get_pro_signal()
 
 # --- LIVE CHART ---
 live_chart_html = """
@@ -115,8 +158,11 @@ color = '#10B981' if direction == 'BUY' else '#EF4444' if direction == 'SELL' el
 
 st.markdown(f"""
 <div class="card">
-    <div style="display: flex; justify-content: space-between;"><span style="font-size: 18px; font-weight: bold; color: white;">⚡ Live Pro Signal</span></div>
-    <div style="margin-top: 15px; background-color: #111827; padding: 15px; border-radius: 10px; text-align: center;">
+    <div style="display: flex; justify-content: space-between;">
+        <span style="font-size: 18px; font-weight: bold; color: white;">⚡ Live Pro Signal</span>
+        <span style="font-size: 12px; color: #9CA3AF;">Data: {data_source}</span>
+    </div>
+    <div style="margin-top: 15px; background-color: #111827; padding: 15px; border-radius: 8px; text-align: center;">
         <span style="color: #9CA3AF; font-size: 14px;">Direction</span><br>
         <span style="color: {color}; font-size: 26px; font-weight: bold;">{direction}</span>
         <div style="color: #9CA3AF; font-size: 12px; margin-top: 5px;">{reason}</div>
@@ -124,7 +170,7 @@ st.markdown(f"""
     
     <div style="display: flex; justify-content: space-between; gap: 10px; margin-top: 10px;">
         <div style="background-color: #111827; padding: 10px; border-radius: 8px; text-align: center; flex: 1;">
-            <div style="color: #9CA3AF; font-size: 12px;">1H Trend</div>
+            <div style="color: #9CA3AF; font-size: 12px;">H4 Trend</div>
             <div style="color: {'#10B981' if h4_trend == 'UP' else '#EF4444'}; font-size: 14px; font-weight: bold;">{h4_trend}</div>
         </div>
         <div style="background-color: #111827; padding: 10px; border-radius: 8px; text-align: center; flex: 1;">
