@@ -26,91 +26,98 @@ def card(label: str, value: str, color: str) -> str:
 
 def fmt(v):
     try:
-        n = float(v)
-        return f"{n:.2f}"  # ગોલ્ડ માટે 2 દશાંશ સ્થાન સામાન્ય છે
+        return f"{float(v):.2f}"
     except (TypeError, ValueError):
         return "--"
 
-# ---------------- 🔥 ગોલ્ડ માટે મલ્ટી-API ફોલબેક ----------------
-@st.cache_data(ttl=30)
-def fetch_gold_signal():
-    # એક બંધ થાય તો બીજી ટ્રાય કરવા માટેની લિંક્સ
-    # 1. Gold-API (ખૂબ ઝડપી, દર 30 સેકન્ડે અપડેટ થાય છે) [citation:4][citation:9]
-    # 2. XAUS (કોઈ કી ની જરૂર નથી, ભરોસાપાત્ર) [citation:7]
-    api_endpoints = [
-        "https://api.gold-api.com/price/XAU",  
-        "https://xaus.com/api/v1/spot"         
-    ]
-
-    last_error = "બધી ગોલ્ડ API નિષ્ફળ ગઈ"
-
-    for url in api_endpoints:
-        try:
-            res = requests.get(url, timeout=10)
-            res.raise_for_status()
-            data = res.json()
-
-            # ડેટા પ્રોસેસિંગ (અલગ અલગ API ના રિસ્પોન્સ ફોર્મેટ મુજબ)
-            if "gold-api.com" in url:
-                current_price = float(data["price"])
-            else: # xaus.com
-                current_price = float(data["spot_usd_oz"])
-
-            # ટ્રેન્ડ અને લેવલ્સ ની ગણતરી (અંદાજિત લોજિક)
-            # નોંધ: સાચા ટ્રેન્ડ માટે ઐતિહાસિક ડેટા જોઈએ, અહીં સિમ્પલ લોજિક છે
-            trend = "BULL" if current_price > 4000 else "BEAR" # ઉદાહરણ રૂપે
-            
-            # Entry, SL, TP1, TP2 (પ્રાઇસ રેન્જ આધારિત)
-            entry = current_price
-            sl = current_price * 0.98   # 2% નીચે સ્ટોપ લોસ
-            tp1 = current_price * 1.02  # 2% ઉપર ટાર્ગેટ 1
-            tp2 = current_price * 1.04  # 4% ઉપર ટાર્ગેટ 2
-
-            return {
-                "h4Trend": trend,
-                "d1Trend": trend,
-                "entry": entry,
-                "sl": sl,
-                "tp1": tp1,
-                "tp2": tp2,
-                "source": url  # કઈ લિંક વપરાઈ તે જાણવા
-            }, None
-
-        except Exception as e:
-            last_error = str(e)
-            continue # આગલી લિંક ટ્રાય કરો
-
-    return None, f"બધી API નિષ્ફળ: {last_error}"
+# ---------------- 🔥 Yahoo Finance થી ગોલ્ડ ડેટા લાવો ----------------
+@st.cache_data(ttl=60) # 1 મિનિટ માટે કેશ કરો
+def fetch_gold_data():
+    # GC=F એ ગોલ્ડ ફ્યુચર્સ નું ટિકર છે (XAU/USD થી લગભગ સમાન ચાલે છે)
+    url = "https://query1.finance.yahoo.com/v8/finance/chart/GC=F?interval=1h&range=5d"
+    headers = {'User-Agent': 'Mozilla/5.0'}
+    
+    try:
+        res = requests.get(url, headers=headers, timeout=10)
+        res.raise_for_status()
+        data = res.json()
+        
+        result = data['chart']['result'][0]
+        closes = result['indicators']['quote'][0]['close']
+        highs = result['indicators']['quote'][0]['high']
+        lows = result['indicators']['quote'][0]['low']
+        
+        # ખાલી ડેટા ફિલ્ટર કરો
+        valid_data = [(c, h, l) for c, h, l in zip(closes, highs, lows) if c is not None and h is not None and l is not None]
+        
+        current_price = valid_data[-1][0]
+        
+        # H4 અને D1 ટ્રેન્ડ ગણવા માટે 20 અને 50 ની સરેરાશ
+        sma_20 = sum([x[0] for x in valid_data[-20:]]) / 20
+        sma_50 = sum([x[0] for x in valid_data[-50:]]) / 50
+        
+        # ટ્રેન્ડ લોજિક (જો ભાવ સરેરાશ થી ઉપર હોય તો BULL, નીચે હોય તો BEAR)
+        h4_trend = "BULL" if sma_20 > sma_50 else "BEAR"
+        d1_trend = "BULL" if current_price > sma_50 else "BEAR"
+        
+        # છેલ્લા 10 કેન્ડલ ના આધારે Support/Resistance શોધો
+        recent_high = max([x[1] for x in valid_data[-10:]])
+        recent_low = min([x[2] for x in valid_data[-10:]])
+        
+        return {
+            "price": current_price,
+            "h4": h4_trend,
+            "d1": d1_trend,
+            "high": recent_high,
+            "low": recent_low
+        }, None
+        
+    except Exception as e:
+        return None, f"ડેટા લાવવામાં ભૂલ: {str(e)}"
 
 # ---------------- UI ----------------
 st.title("🥇 Gold (XAU/USD) Signal Dashboard")
-SYMBOL = "XAUUSD"
+SYMBOL = "GC=F (Gold Futures)"
 
-data, err = fetch_gold_signal()
+data, err = fetch_gold_data()
 
 if err:
     st.error(err)
     data = {}
 elif not data:
-    st.warning("API એ કોઈ ડેટા પરત કર્યો નથી")
+    st.warning("ડેટા મળ્યો નથી")
     data = {}
 
-d = {
-    "h4":    data.get("h4Trend", "N/A"),
-    "d1":    data.get("d1Trend", "N/A"),
-    "entry": data.get("entry"),
-    "sl":    data.get("sl"),
-    "tp1":   data.get("tp1"),
-    "tp2":   data.get("tp2"),
-}
+if data:
+    current_price = data["price"]
+    h4_trend = data["h4"]
+    d1_trend = data["d1"]
+    recent_high = data["high"]
+    recent_low = data["low"]
 
-# Row 1: Trends
-st.markdown(f'<div class="row">{card("H4 Trend", d["h4"], "gray")}{card("D1 Trend", d["d1"], "gray")}</div>', unsafe_allow_html=True)
+    # ટ્રેડિંગ લોજિક (BUY કે SELL?)
+    if h4_trend == "BULL":
+        entry = current_price
+        sl = recent_low
+        tp1 = current_price + (recent_high - recent_low) * 0.5
+        tp2 = current_price + (recent_high - recent_low) * 1.0
+    else: # BEAR
+        entry = current_price
+        sl = recent_high
+        tp1 = current_price - (recent_high - recent_low) * 0.5
+        tp2 = current_price - (recent_high - recent_low) * 1.0
 
-# Row 2: Levels
-st.markdown(f'<div class="row">{card("ENTRY", fmt(d["entry"]), "gold")}{card("SL", fmt(d["sl"]), "red")}{card("TP 1", fmt(d["tp1"]), "green")}{card("TP 2", fmt(d["tp2"]), "green")}</div>', unsafe_allow_html=True)
+    # રંગો નક્કી કરો
+    color_h4 = "green" if h4_trend == "BULL" else "red"
+    color_d1 = "green" if d1_trend == "BULL" else "red"
 
-st.caption(f"Last update: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} · Symbol: {SYMBOL}")
+    # Row 1: Trends
+    st.markdown(f'<div class="row">{card("H4 Trend", h4_trend, color_h4)}{card("D1 Trend", d1_trend, color_d1)}</div>', unsafe_allow_html=True)
+
+    # Row 2: Levels
+    st.markdown(f'<div class="row">{card("ENTRY", fmt(entry), "gold")}{card("SL", fmt(sl), "red")}{card("TP 1", fmt(tp1), "green")}{card("TP 2", fmt(tp2), "green")}</div>', unsafe_allow_html=True)
+
+    st.caption(f"Last update: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} · Symbol: {SYMBOL}")
 
 if st.button("🔄 Refresh now"):
     st.cache_data.clear()
