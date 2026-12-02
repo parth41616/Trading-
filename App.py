@@ -1,201 +1,299 @@
-import streamlit as st
-import streamlit.components.v1 as components
-import pandas as pd
-import numpy as np
-from datetime import datetime
-import pytz
-from streamlit_autorefresh import st_autorefresh
-import requests
-import yfinance as yf
-
-# --- AUTO REFRESH (1 Minute) ---
-st_autorefresh(interval=1 * 60 * 1000, limit=None, key="auto_refresh")
-
-# Tamari Twelve Data API Key
-TWELVE_DATA_KEY = '4c470e5fed854bbaa4b4c3a38a11499e'
-
-st.set_page_config(page_title="Gold AI (Ultimate)", page_icon="🪙", layout="centered")
-st.markdown("""
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Trading Signal Dashboard</title>
 <style>
-    .stApp { background-color: #111827; color: white; }
-    .card { background-color: #1F2937; padding: 20px; border-radius: 15px; margin-bottom: 20px; border: 1px solid #374151; }
-    .title { color: #FFD700; font-size: 24px; font-weight: bold; }
-    .subtitle { color: #9CA3AF; font-size: 14px; }
+  body {
+    background: #0b1220;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    padding: 16px;
+    color: #fff;
+  }
+  .row {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    margin-top: 10px;
+  }
+  .card {
+    background-color: #111827;
+    padding: 10px;
+    border-radius: 8px;
+    text-align: center;
+    flex: 1;
+    min-width: 0;
+  }
+  .label {
+    color: #9CA3AF;
+    font-size: 12px;
+    letter-spacing: .3px;
+  }
+  .value {
+    font-size: 16px;
+    font-weight: bold;
+    margin-top: 4px;
+    word-break: break-all;
+  }
+  .value.small { font-size: 14px; }
+  .red    { color: #EF4444; }
+  .green  { color: #10B981; }
+  .gold   { color: #FFD700; }
+  .gray   { color: #9CA3AF; }
+  .loading { opacity: .55; }
+  .banner {
+    margin-top: 14px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    font-size: 13px;
+    display: none;
+  }
+  .banner.error {
+    display: block;
+    background: #3b0d0d;
+    border: 1px solid #7f1d1d;
+    color: #fca5a5;
+  }
+  .banner.ok {
+    display: block;
+    background: #06281b;
+    border: 1px solid #065f46;
+    color: #6ee7b7;
+  }
+  button.refresh {
+    margin-top: 12px;
+    width: 100%;
+    padding: 10px;
+    border-radius: 8px;
+    border: none;
+    background: #1f2937;
+    color: #e5e7eb;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  button.refresh:hover { background: #374151; }
+  button.refresh:disabled { opacity: .5; cursor: not-allowed; }
 </style>
-""", unsafe_allow_html=True)
+</head>
+<body>
 
-st.markdown('<div class="title">🪙 Gold AI (Ultimate API)</div>', unsafe_allow_html=True)
-st.markdown('<div class="subtitle">Combined Fallback: Twelve > Biquote > Yahoo > Polygon > Finnhub</div>', unsafe_allow_html=True)
-
-# --- SMART COMBINED FETCH (Fallback Logic) ---
-def fetch_combined_data(symbol, interval, limit):
-    # 1. Twelve Data (Tamari Key)
-    try:
-        url = f"https://api.twelvedata.com/time_series?symbol={symbol}&interval={interval}&outputsize={limit}&apikey={TWELVE_DATA_KEY}"
-        res = requests.get(url, timeout=5).json()
-        if res.get("status") != "error" and "values" in res:
-            df = pd.DataFrame(res["values"])
-            df = df.astype({'open': 'float', 'high': 'float', 'low': 'float', 'close': 'float'})
-            df['datetime'] = pd.to_datetime(df['datetime'])
-            df.set_index('datetime', inplace=True)
-            df.sort_index(inplace=True)
-            df.columns = ['Open', 'High', 'Low', 'Close', 'Volume']
-            return df, "Twelve Data"
-    except: pass
-
-    # 2. Biquote (MT5 Feed)
-    try:
-        url = f"https://api.biquote.io/ohlc/{symbol}?interval={interval}&limit={limit}"
-        res = requests.get(url, timeout=5).json()
-        if 'data' in res and len(res['data']) > 0:
-            df = pd.DataFrame(res['data'])
-            df.columns = ['Time', 'Open', 'High', 'Low', 'Close', 'Volume']
-            df['Time'] = pd.to_datetime(df['Time'])
-            df.set_index('Time', inplace=True)
-            df.sort_index(inplace=True)
-            return df, "Biquote"
-    except: pass
-
-    # 3. Yahoo Finance
-    try:
-        yf_interval = "15m" if interval == "15min" else "1d"
-        df = yf.download(f"{symbol}=X", period="60d", interval=yf_interval, progress=False)
-        if isinstance(df.columns, pd.MultiIndex):
-            df.columns = df.columns.get_level_values(0)
-        if not df.empty:
-            return df[['Open', 'High', 'Low', 'Close', 'Volume']], "Yahoo"
-    except: pass
-
-    # 4. Polygon.io (Fakt Futures mate, free tier)
-    try:
-        # Polygon free tier ma Forex nathi, pan Futures (GC=F) male chhe
-        url = f"https://api.polygon.io/v2/aggs/ticker/C:GC/range/15/minute/2023-01-01/2024-01-01?apiKey=DEMO"
-        res = requests.get(url, timeout=5).json()
-        if 'results' in res and len(res['results']) > 0:
-            df = pd.DataFrame(res['results'])
-            df.columns = ['Volume', 'Volume', 'Open', 'Close', 'High', 'Low', 'Time', 'Volume', 'VWAP']
-            df['Time'] = pd.to_datetime(df['Time'], unit='ms')
-            df.set_index('Time', inplace=True)
-            return df[['Open', 'High', 'Low', 'Close', 'Volume']], "Polygon"
-    except: pass
-
-    return pd.DataFrame(), "All APIs Failed"
-
-# --- PRO LOGIC ---
-def get_pro_signal():
-    direction = "WAIT"
-    confidence = 0
-    entry = 0
-    sl = 0
-    tp1 = 0
-    tp2 = 0
-    reason = "System Safe Error"
-    h4_trend = "N/A"
-    d1_trend = "N/A"
-    data_source = "None"
-
-    try:
-        df_d1, src_d1 = fetch_combined_data("XAU/USD", "1day", 50)
-        df_h4, src_h4 = fetch_combined_data("XAU/USD", "4h", 100)
-        df_m15, src_m15 = fetch_combined_data("XAU/USD", "15min", 200)
-        
-        data_source = src_m15
-
-        if df_d1.empty or df_h4.empty or df_m15.empty:
-            return direction, confidence, entry, sl, tp1, tp2, "All APIs Failed", h4_trend, d1_trend, data_source
-
-        # Trend Check
-        d1_trend = "UP" if df_d1['Close'].iloc[-1] > df_d1['Close'].rolling(window=min(50, len(df_d1))).mean().iloc[-1] else "DOWN"
-        h4_trend = "UP" if df_h4['Close'].iloc[-1] > df_h4['Close'].rolling(window=min(50, len(df_h4))).mean().iloc[-1] else "DOWN"
-
-        current_price = round(float(df_m15['Close'].iloc[-1]), 2)
-        recent_high = round(float(df_m15['High'].iloc[-20:].max()), 2)
-        recent_low = round(float(df_m15['Low'].iloc[-20:].min()), 2)
-
-        # Logic
-        if current_price > recent_high and h4_trend == "UP" and d1_trend == "UP":
-            direction = "BUY"
-            confidence = 90
-            reason = "Bullish Liquidity Break (Trend Aligned)"
-        elif current_price < recent_low and h4_trend == "DOWN" and d1_trend == "DOWN":
-            direction = "SELL"
-            confidence = 90
-            reason = "Bearish Liquidity Break (Trend Aligned)"
-        else:
-            reason = "WAIT: Price inside range or HTF mismatch"
-
-        if direction == "BUY":
-            sl = round(recent_low, 2)
-            tp1 = round(current_price + (current_price - sl), 2)
-            tp2 = round(current_price + (current_price - sl) * 1.5, 2)
-        elif direction == "SELL":
-            sl = round(recent_high, 2)
-            tp1 = round(current_price - (sl - current_price), 2)
-            tp2 = round(current_price - (sl - current_price) * 1.5, 2)
-
-        return direction, confidence, current_price, sl, tp1, tp2, reason, h4_trend, d1_trend, data_source
-
-    except Exception:
-        return direction, confidence, entry, sl, tp1, tp2, reason, h4_trend, d1_trend, data_source
-
-# --- APP UI ---
-with st.spinner('Fetching from Combined APIs...'):
-    direction, confidence, entry, sl, tp1, tp2, reason, h4_trend, d1_trend, data_source = get_pro_signal()
-
-# --- LIVE CHART ---
-live_chart_html = """
-<div class="tradingview-widget-container" style="height:200px;width:100%">
-  <div class="tradingview-widget-container__widget"></div>
-  <script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-mini-symbol-overview.js" async>
-  {"symbol": "OANDA:XAUUSD", "width": "100%", "height": "100%", "locale": "en", "dateRange": "1D", "colorTheme": "dark", "isTransparent": false, "autosize": true}
-  </script>
+<div class="row">
+  <div class="card">
+    <div class="label">H4 Trend</div>
+    <div id="h4Trend" class="value small gray">--</div>
+  </div>
+  <div class="card">
+    <div class="label">D1 Trend</div>
+    <div id="d1Trend" class="value small gray">--</div>
+  </div>
 </div>
-"""
-components.html(live_chart_html, height=200)
 
-# --- SIGNAL CARD ---
-color = '#10B981' if direction == 'BUY' else '#EF4444' if direction == 'SELL' else '#FFD700'
-
-st.markdown(f"""
-<div class="card">
-    <div style="display: flex; justify-content: space-between;">
-        <span style="font-size: 18px; font-weight: bold; color: white;">⚡ Live Pro Signal</span>
-        <span style="font-size: 12px; color: #9CA3AF;">Data: {data_source}</span>
-    </div>
-    <div style="margin-top: 15px; background-color: #111827; padding: 15px; border-radius: 8px; text-align: center;">
-        <span style="color: #9CA3AF; font-size: 14px;">Direction</span><br>
-        <span style="color: {color}; font-size: 26px; font-weight: bold;">{direction}</span>
-        <div style="color: #9CA3AF; font-size: 12px; margin-top: 5px;">{reason}</div>
-    </div>
-    
-    <div style="display: flex; justify-content: space-between; gap: 10px; margin-top: 10px;">
-        <div style="background-color: #111827; padding: 10px; border-radius: 8px; text-align: center; flex: 1;">
-            <div style="color: #9CA3AF; font-size: 12px;">H4 Trend</div>
-            <div style="color: {'#10B981' if h4_trend == 'UP' else '#EF4444'}; font-size: 14px; font-weight: bold;">{h4_trend}</div>
-        </div>
-        <div style="background-color: #111827; padding: 10px; border-radius: 8px; text-align: center; flex: 1;">
-            <div style="color: #9CA3AF; font-size: 12px;">D1 Trend</div>
-            <div style="color: {'#10B981' if d1_trend == 'UP' else '#EF4444'}; font-size: 14px; font-weight: bold;">{d1_trend}</div>
-        </div>
-    </div>
-
-    <div style="display: flex; justify-content: space-between; gap: 10px; margin-top: 10px;">
-        <div style="background-color: #111827; padding: 10px; border-radius: 8px; text-align: center; flex: 1;">
-            <div style="color: #9CA3AF; font-size: 12px;">ENTRY</div>
-            <div style="color: #FFD700; font-size: 16px; font-weight: bold;">{entry if entry != 0 else '--'}</div>
-        </div>
-        <div style="background-color: #111827; padding: 10px; border-radius: 8px; text-align: center; flex: 1;">
-            <div style="color: #9CA3AF; font-size: 12px;">SL</div>
-            <div style="color: #EF4444; font-size: 16px; font-weight: bold;">{sl if sl != 0 else '--'}</div>
-        </div>
-        <div style="background-color: #111827; padding: 10px; border-radius: 8px; text-align: center; flex: 1;">
-            <div style="color: #9CA3AF; font-size: 12px;">TP 1</div>
-            <div style="color: #10B981; font-size: 16px; font-weight: bold;">{tp1 if tp1 != 0 else '--'}</div>
-        </div>
-        <div style="background-color: #111827; padding: 10px; border-radius: 8px; text-align: center; flex: 1;">
-            <div style="color: #9CA3AF; font-size: 12px;">TP 2</div>
-            <div style="color: #10B981; font-size: 16px; font-weight: bold;">{tp2 if tp2 != 0 else '--'}</div>
-        </div>
-    </div>
+<div class="row">
+  <div class="card">
+    <div class="label">ENTRY</div>
+    <div id="entry" class="value gold">--</div>
+  </div>
+  <div class="card">
+    <div class="label">SL</div>
+    <div id="sl" class="value red">--</div>
+  </div>
+  <div class="card">
+    <div class="label">TP 1</div>
+    <div id="tp1" class="value green">--</div>
+  </div>
+  <div class="card">
+    <div class="label">TP 2</div>
+    <div id="tp2" class="value green">--</div>
+  </div>
 </div>
-""", unsafe_allow_html=True)
+
+<div id="banner" class="banner"></div>
+
+<button id="refreshBtn" class="refresh" onclick="loadDashboard()">🔄 Refresh</button>
+
+<script>
+/* ============================================================
+   CONFIG — change this to your real endpoint
+   ============================================================ */
+const CONFIG = {
+  // Put your backend URL here. NEVER call exchange APIs directly
+  // from the browser (CORS + API-key leak). Use your own proxy.
+  API_URL: "/api/signal",     // <-- change to your real URL
+  SYMBOL: "BTCUSDT",
+  TIMEOUT_MS: 8000,           // abort request after 8s
+};
+
+/* ============================================================
+   SAFE HELPERS
+   ============================================================ */
+const $ = (id) => document.getElementById(id);
+
+function setText(id, text, cls) {
+  const el = $(id);
+  if (!el) return;
+  el.textContent = text ?? "--";
+  el.className = "value " + (cls || "");
+}
+
+function setLoading(isLoading) {
+  ["h4Trend", "d1Trend", "entry", "sl", "tp1", "tp2"].forEach((id) => {
+    const el = $(id);
+    if (el) el.classList.toggle("loading", isLoading);
+  });
+  const btn = $("refreshBtn");
+  if (btn) btn.disabled = isLoading;
+}
+
+function showBanner(msg, type) {
+  const b = $("banner");
+  if (!b) return;
+  b.textContent = msg;
+  b.className = "banner " + (type || "");
+  if (type === "error") {
+    // auto-hide error after 6s
+    clearTimeout(showBanner._t);
+    showBanner._t = setTimeout(() => { b.className = "banner"; }, 6000);
+  }
+}
+
+/* ============================================================
+   FETCH WITH TIMEOUT + RETRY
+   ============================================================ */
+async function fetchWithTimeout(url, opts = {}, timeout = CONFIG.TIMEOUT_MS) {
+  const controller = new AbortController();
+  const id = setTimeout(() => controller.abort(), timeout);
+  try {
+    const res = await fetch(url, { ...opts, signal: controller.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  } finally {
+    clearTimeout(id);
+  }
+}
+
+async function fetchWithRetry(url, opts, retries = 2) {
+  let lastErr;
+  for (let i = 0; i <= retries; i++) {
+    try {
+      return await fetchWithTimeout(url, opts);
+    } catch (e) {
+      lastErr = e;
+      if (i < retries) await new Promise(r => setTimeout(r, 500 * (i + 1)));
+    }
+  }
+  throw lastErr;
+}
+
+/* ============================================================
+   NORMALIZER — accepts many shapes of API response
+   ============================================================ */
+function normalize(data) {
+  if (!data || typeof data !== "object") return null;
+
+  const pick = (...keys) => {
+    for (const k of keys) {
+      if (data[k] !== undefined && data[k] !== null && data[k] !== "") return data[k];
+    }
+    return null;
+  };
+
+  const num = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  };
+
+  return {
+    h4Trend: pick("h4Trend", "h4_trend", "h4", "trendH4") ?? null,
+    d1Trend: pick("d1Trend", "d1_trend", "d1", "trendD1") ?? null,
+    entry:   num(pick("entry", "entryPrice", "entry_price", "price")),
+    sl:      num(pick("sl", "stopLoss", "stop_loss")),
+    tp1:     num(pick("tp1", "tp_1", "takeProfit1", "tp_1_price")),
+    tp2:     num(pick("tp2", "tp_2", "takeProfit2", "tp_2_price")),
+  };
+}
+
+/* ============================================================
+   TREND COLOR
+   ============================================================ */
+function trendClass(t) {
+  if (!t) return "gray";
+  const s = String(t).toUpperCase();
+  if (s.includes("BULL") || s === "UP" || s === "LONG") return "green";
+  if (s.includes("BEAR") || s === "DOWN" || s === "SHORT") return "red";
+  return "gray";
+}
+
+function fmtPrice(v) {
+  if (v === null || v === undefined) return "--";
+  // adapt decimals to magnitude
+  const n = Number(v);
+  if (!Number.isFinite(n)) return "--";
+  if (n >= 1000) return n.toFixed(2);
+  if (n >= 1) return n.toFixed(4);
+  return n.toFixed(6);
+}
+
+/* ============================================================
+   MAIN LOADER
+   ============================================================ */
+async function loadDashboard() {
+  setLoading(true);
+  showBanner("Fetching latest signal…", "ok");
+
+  try {
+    const url = `${CONFIG.API_URL}?symbol=${encodeURIComponent(CONFIG.SYMBOL)}&_=${Date.now()}`;
+    const raw = await fetchWithRetry(url, {
+      headers: { "Accept": "application/json" },
+      cache: "no-store",
+    });
+
+    const d = normalize(raw);
+    if (!d) throw new Error("Invalid API response");
+
+    // If every field is empty, treat as failure
+    const hasAny = d.h4Trend || d.d1Trend || d.entry || d.sl || d.tp1 || d.tp2;
+    if (!hasAny) throw new Error("API returned empty signal");
+
+    setText("h4Trend", d.h4Trend ?? "N/A", trendClass(d.h4Trend));
+    setText("d1Trend", d.d1Trend ?? "N/A", trendClass(d.d1Trend));
+    setText("entry", fmtPrice(d.entry), "gold");
+    setText("sl",    fmtPrice(d.sl),    "red");
+    setText("tp1",   fmtPrice(d.tp1),   "green");
+    setText("tp2",   fmtPrice(d.tp2),   "green");
+
+    showBanner(`✅ Signal updated · ${new Date().toLocaleTimeString()}`, "ok");
+
+  } catch (err) {
+    console.error("[Dashboard] API error:", err);
+
+    // Graceful fallback UI
+    setText("h4Trend", "N/A", "red");
+    setText("d1Trend", "N/A", "red");
+    setText("entry", "--", "gold");
+    setText("sl",    "--", "red");
+    setText("tp1",   "--", "green");
+    setText("tp2",   "--", "green");
+
+    const msg =
+      err.name === "AbortError"
+        ? "⏱ Request timed out. Check backend/network."
+        : `⚠ API error: ${err.message}. Showing last known state.`;
+    showBanner(msg, "error");
+
+  } finally {
+    setLoading(false);
+  }
+}
+
+/* ============================================================
+   INIT
+   ============================================================ */
+document.addEventListener("DOMContentLoaded", () => {
+  loadDashboard();
+  // auto refresh every 60s (safe)
+  setInterval(loadDashboard, 60_000);
+});
+</script>
+</body>
+</html>
