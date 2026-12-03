@@ -1,6 +1,6 @@
 import streamlit as st
-from datetime import datetime
-from biquote import Biquote
+import requests
+import pandas as pd
 
 st.set_page_config(page_title="Gold Dashboard", layout="centered")
 
@@ -12,7 +12,6 @@ st.markdown("""
 .value { font-size: 16px; font-weight: bold; margin-top: 4px; }
 .red { color: #EF4444; } .green { color: #10B981; } .gold { color: #FFD700; } .gray { color: #9CA3AF; }
 .row { display: flex; justify-content: space-between; gap: 10px; margin-top: 10px; }
-.news-item { background: #1f2937; padding: 10px; border-radius: 6px; margin-bottom: 8px; border-left: 4px solid #FFD700; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -23,58 +22,34 @@ def fmt(v):
     try: return f"{float(v):.2f}"
     except: return "--"
 
-# ---------------- Biquote ક્લાયન્ટ શરૂ કરો ----------------
-bq = Biquote()
+# ---------------- ગોલ્ડ ડેટા (TwelveData) ----------------
+# તમારી પાસેની નવી TwelveData કી અહીં પેસ્ટ કરો
+API_KEY = "fd513a4322ea48e2b9be96cd2ad2e3c6" 
 
-# ---------------- 1. સોનાનો ડેટા (Biquote) ----------------
 @st.cache_data(ttl=60)
 def fetch_gold_data():
+    url = f"https://api.twelvedata.com/time_series?symbol=XAU/USD&interval=5min&outputsize=30&apikey={API_KEY}"
     try:
-        # XAUUSD નો રિયલ-ટાઇમ ક્વોટ મેળવો
-        tick = bq.tick("XAUUSD")
-        price = tick["mid"]
+        res = requests.get(url, timeout=10).json()
+        if "values" not in res:
+            return None, f"API Error: {res.get('message', 'Limit Exceeded')}"
         
-        # 1 કલાકની K-લાઇન મેળવો, ટ્રેન્ડ નક્કી કરવા માટે
-        bars = bq.ohlc("XAUUSD", interval="1h", limit=30)
-        if not bars:
-            return {"price": price, "trend": "N/A"}, None
-            
-        closes = [b["close"] for b in bars]
-        sma_20 = sum(closes[-20:]) / 20
-        trend = "BULL" if price > sma_20 else "BEAR"
+        values = res["values"][::-1]
+        current_price = float(values[-1]["close"])
         
-        return {"price": price, "trend": trend}, None
+        # ટ્રેન્ડ ગણતરી (SMA 20)
+        sma_20 = sum([float(x["close"]) for x in values[-20:]]) / 20
+        trend = "BULL" if current_price > sma_20 else "BEAR"
+        
+        # ચાર્ટ માટે ડેટા
+        chart_df = pd.DataFrame({"Price": [float(x["close"]) for x in values]})
+        
+        return {"price": current_price, "trend": trend, "chart_df": chart_df}, None
     except Exception as e:
-        return None, f"Biquote ડેટા એરર: {e}"
-
-# ---------------- 2. ભવિષ્યના ન્યૂઝ (Biquote કેલેન્ડર) ----------------
-@st.cache_data(ttl=300)
-def fetch_news():
-    try:
-        # ફક્ત યુએસડી અને ઊંચી અસરવાળા ઇવેન્ટ્સ મેળવો
-        events = bq.calendar(importance="high", countries="US")
-        
-        coming_news = []
-        now = datetime.now()
-        
-        for e in events:
-            # જો actual ખાલી હોય, તેનો અર્થ છે કે તે હજુ પ્રકાશિત થયું નથી (ભવિષ્યનું ઇવેન્ટ)
-            if not e.get("actual"):
-                # સમય ફિલ્ડરિંગ (જો Biquote સમય સ્ટેમ્પ આપે તો)
-                # Biquote નું કેલેન્ડર સામાન્ય રીતે વર્તમાન સપ્તાહના ઇવેન્ટ્સ આપે છે, તેથી સીધું ઉમેરો
-                coming_news.append({
-                    "title": e.get("title", "Unknown"),
-                    "date": e.get("date", ""),
-                    "time": e.get("time", "")
-                })
-        
-        # શા માટે ફક્ત ભવિષ્યના દેખાય છે તેની ખાતરી કરવા માટે, અમે ફક્ત પ્રથમ 10 લઈએ છીએ
-        return coming_news[:10], None
-    except Exception as e:
-        return None, f"ન્યૂઝ એરર: {e}"
+        return None, str(e)
 
 # ---------------- UI ----------------
-st.title("🥇 Gold Dashboard (Biquote MT5 ફીડ)")
+st.title("🥇 Gold Dashboard")
 
 gold_data, err = fetch_gold_data()
 
@@ -84,37 +59,29 @@ elif gold_data:
     price = gold_data["price"]
     trend = gold_data["trend"]
     
-    # લેવલ લોજિક (ટકાવારી આધારિત)
+    # લેવલ્સ (ટકાવારી આધારિત)
     if trend == "BULL":
         entry = price
-        sl = entry * 0.997    
-        tp1 = entry * 1.003   
-        tp2 = entry * 1.005   
+        sl = entry * 0.997    # 0.3% નીચે
+        tp1 = entry * 1.003   # 0.3% ઉપર
+        tp2 = entry * 1.005   # 0.5% ઉપર
         color = "green"
     else:
         entry = price
-        sl = entry * 1.003    
-        tp1 = entry * 0.997   
-        tp2 = entry * 0.995   
+        sl = entry * 1.003    # 0.3% ઉપર
+        tp1 = entry * 0.997   # 0.3% નીચે
+        tp2 = entry * 0.995   # 0.5% નીચે
         color = "red"
 
-    st.markdown(f'<div class="row">{card("Trend", trend, color)}{card("Source", "Biquote MT5", "gray")}</div>', unsafe_allow_html=True)
+    # ડેટા ડિસ્પ્લે
+    st.markdown(f'<div class="row">{card("Trend", trend, color)}{card("Source", "TwelveData", "gray")}</div>', unsafe_allow_html=True)
     st.markdown(f'<div class="row">{card("ENTRY", fmt(entry), "gold")}{card("SL", fmt(sl), "red")}{card("TP1", fmt(tp1), "green")}{card("TP2", fmt(tp2), "green")}</div>', unsafe_allow_html=True)
     
     st.metric("વર્તમાન ભાવ (XAU/USD)", fmt(price))
-
-# ન્યૂઝ સેક્શન
-st.markdown("---")
-st.markdown("### 🟡 આવનારા મુખ્ય ન્યૂઝ (USD - High Impact)")
-news, news_err = fetch_news()
-
-if news_err:
-    st.warning(news_err)
-elif news:
-    for item in news:
-        st.markdown(f'<div class="news-item"><div style="font-weight: bold; color: #FFD700;">{item["title"]}</div><div style="font-size: 12px; color: #9CA3AF;">તારીખ: {item["date"]} | સમય: {item["time"]}</div></div>', unsafe_allow_html=True)
-else:
-    st.info("હાલમાં કોઈ આવનારા મુખ્ય ન્યૂઝ નથી.")
+    
+    # ચાર્ટ
+    st.markdown("### 📈 Live Chart (5 Min)")
+    st.line_chart(gold_data["chart_df"], height=300, color="#FFD700")
 
 if st.button("🔄 રિફ્રેશ કરો"):
     st.cache_data.clear()
