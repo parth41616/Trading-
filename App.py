@@ -1,6 +1,8 @@
 import streamlit as st
 import requests
 from datetime import datetime
+import pandas as pd
+import xml.etree.ElementTree as ET
 
 st.set_page_config(page_title="Gold Dashboard", layout="centered")
 
@@ -13,7 +15,6 @@ st.markdown("""
 .red { color: #EF4444; } .green { color: #10B981; } .gold { color: #FFD700; } .gray { color: #9CA3AF; }
 .row { display: flex; justify-content: space-between; gap: 10px; margin-top: 10px; }
 .news-item { background: #1f2937; padding: 10px; border-radius: 6px; margin-bottom: 8px; border-left: 4px solid #FFD700; }
-.news-live { border-left-color: #10B981; background: #064e3b; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -24,71 +25,93 @@ def fmt(v):
     try: return f"{float(v):.2f}"
     except: return "--"
 
-# ---------------- 1. ગોલ્ડ ડેટા (Biquote - MT5 ફીડ) ----------------
+# ---------------- 1. ગોલ્ડ ડેટા (TwelveData) ----------------
+API_KEY = "fd513a4322ea48e2b9be96cd2ad2e3c6"
+
 @st.cache_data(ttl=60)
 def fetch_gold_data():
+    url = f"https://api.twelvedata.com/time_series?symbol=XAU/USD&interval=5min&outputsize=30&apikey={API_KEY}"
     try:
-        # Biquote થી લાઈવ ભાવ (કી વગર)
-        r = requests.get("https://biquote.io/api/tick/XAUUSD", timeout=8)
-        if r.status_code == 200:
-            d = r.json()
-            price = float(d.get("mid", 0))
-            if price > 0:
-                return {"price": price, "source": "Biquote (MT5)"}, None
-    except:
-        pass
-    return None, "ગોલ્ડ ડેટા મળ્યો નથી"
-
-# ---------------- 2. ન્યૂઝ ડેટા (Biquote Calendar) ----------------
-@st.cache_data(ttl=300) # 5 મિનિટ કેશ
-def fetch_news():
-    try:
-        # Biquote નો કેલેન્ડર એન્ડપોઈન્ટ (કી વગર, લાઈવ ડેટા)
-        r = requests.get("https://biquote.io/api/calendar", timeout=10)
-        if r.status_code == 200:
-            events = r.json()
-            coming_news = []
-            for e in events:
-                # ફક્ત USD અને High Importance ફિલ્ટર કરો
-                if e.get("country") in ["US", "USD"] and e.get("importance") == "high":
-                    # જો actual ખાલી હોય તો તે આવનારી ન્યૂઝ છે
-                    if not e.get("actual"):
-                        coming_news.append({
-                            "title": e.get("title", "Unknown"),
-                            "date": e.get("date", ""),
-                            "time": e.get("time", ""),
-                            "forecast": e.get("forecast", "--"),
-                            "previous": e.get("previous", "--")
-                        })
-            return coming_news[:5], None # ટોપ 5 જ બતાવો
+        res = requests.get(url, timeout=10).json()
+        if "values" not in res:
+            return None, f"API Error: {res.get('message', 'Limit Exceeded')}"
+        
+        values = res["values"][::-1]
+        current_price = float(values[-1]["close"])
+        
+        # ટ્રેન્ડ ગણતરી (SMA 20)
+        sma_20 = sum([float(x["close"]) for x in values[-20:]]) / 20
+        trend = "BULL" if current_price > sma_20 else "BEAR"
+        
+        return {"price": current_price, "trend": trend}, None
     except Exception as e:
         return None, str(e)
-    return [], None
+
+# ---------------- 2. ન્યૂઝ ડેટા (Forex Factory) ----------------
+@st.cache_data(ttl=300)
+def fetch_news():
+    url = "https://nfs.faireconomy.media/ff_calendar_thisweek.xml"
+    try:
+        res = requests.get(url, timeout=10)
+        root = ET.fromstring(res.content)
+        coming_news = []
+
+        for event in root.findall('event'):
+            def get_text(tag):
+                el = event.find(tag)
+                return el.text if el is not None and el.text is not None else ""
+
+            title = get_text('title')
+            country = get_text('country')
+            impact = get_text('impact')
+            date_str = get_text('date')
+            time_str = get_text('time')
+            actual = get_text('actual')
+
+            # ફક્ત USD અને High Impact જ બતાવો
+            if impact == "High" and country == "USD":
+                if not actual.strip(): # જો રિઝલ્ટ આવ્યું નથી (આવનારી ન્યૂઝ)
+                    coming_news.append({
+                        "title": title, "date": date_str, "time": time_str
+                    })
+        
+        return coming_news[:5], None
+    except Exception as e:
+        return None, str(e)
 
 # ---------------- UI ----------------
 st.title("🥇 Gold Dashboard")
 
-# ગોલ્ડ ડેટા
 gold_data, err = fetch_gold_data()
 
 if err:
     st.error(err)
 elif gold_data:
     price = gold_data["price"]
+    trend = gold_data["trend"]
     
-    # 🔥 ટકાવારી આધારિત લેવલ્સ (ભાવ સાથે પ્રમાણસર)
-    # SL = 0.3%, TP1 = 0.5%, TP2 = 0.8% (ગોલ્ડ માટે પ્રેક્ટિકલ)
-    entry = price
-    sl = entry * (1 - 0.003)   # 0.3% નીચે
-    tp1 = entry * (1 + 0.005)  # 0.5% ઉપર
-    tp2 = entry * (1 + 0.008)  # 0.8% ઉપર
+    # 🔥 લેવલ્સ (ટકાવારી આધારિત - પ્રેક્ટિકલ)
+    if trend == "BULL":
+        entry = price
+        sl = entry * 0.997    # 0.3% નીચે
+        tp1 = entry * 1.003   # 0.3% ઉપર
+        tp2 = entry * 1.005   # 0.5% ઉપર
+        color = "green"
+    else:
+        entry = price
+        sl = entry * 1.003    # 0.3% ઉપર
+        tp1 = entry * 0.997   # 0.3% નીચે
+        tp2 = entry * 0.995   # 0.5% નીચે
+        color = "red"
 
-    st.markdown(f'<div class="row">{card("Source", gold_data["source"], "gray")}{card("Trend", "BULL", "green")}</div>', unsafe_allow_html=True)
+    st.markdown(f'<div class="row">{card("Trend", trend, color)}{card("Source", "TwelveData", "gray")}</div>', unsafe_allow_html=True)
     st.markdown(f'<div class="row">{card("ENTRY", fmt(entry), "gold")}{card("SL", fmt(sl), "red")}{card("TP1", fmt(tp1), "green")}{card("TP2", fmt(tp2), "green")}</div>', unsafe_allow_html=True)
     
-    st.metric("ગોલ્ડ ભાવ (XAU/USD)", fmt(price))
+    st.metric("વર્તમાન ભાવ (XAU/USD)", fmt(price))
 
-# ન્યૂઝ સેક્શન
+# ==========================================
+# ન્યૂઝ સેક્શન (નીચે)
+# ==========================================
 st.markdown("---")
 st.markdown("### 🟡 આવનારા મુખ્ય ન્યૂઝ (USD - High Impact)")
 news, news_err = fetch_news()
@@ -97,7 +120,7 @@ if news_err:
     st.warning(news_err)
 elif news:
     for item in news:
-        st.markdown(f'<div class="news-item"><div style="font-weight: bold; color: #FFD700;">{item["title"]}</div><div style="font-size: 12px; color: #9CA3AF;">{item["date"]} {item["time"]} | અંદાજ: {item["forecast"]} | અગાઉ: {item["previous"]}</div></div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="news-item"><div style="font-weight: bold; color: #FFD700;">{item["title"]}</div><div style="font-size: 12px; color: #9CA3AF;">તારીખ: {item["date"]} | સમય: {item["time"]}</div></div>', unsafe_allow_html=True)
 else:
     st.info("હાલમાં કોઈ આવનારા મુખ્ય ન્યૂઝ નથી.")
 
