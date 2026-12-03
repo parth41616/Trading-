@@ -7,3 +7,4 @@ newsapi-python
 streamlit-autorefresh
 requests
 plotly
+biquote 
