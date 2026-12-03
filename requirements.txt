@@ -5,3 +5,5 @@ numpy
 scikit-learn
 newsapi-python
 streamlit-autorefresh
+requests
+plotly
