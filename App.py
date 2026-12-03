@@ -1,7 +1,6 @@
 import streamlit as st
 import requests
 from datetime import datetime
-import plotly.graph_objects as go
 
 st.set_page_config(page_title="Gold Trading Dashboard", layout="centered")
 
@@ -31,11 +30,11 @@ def fmt(v):
     except (TypeError, ValueError):
         return "--"
 
-# ---------------- 🔥 Yahoo Finance થી ડેટા લાવો ----------------
+# ---------------- 🔥 Yahoo Finance થી ગોલ્ડ ડેટા લાવો ----------------
 @st.cache_data(ttl=60)
 def fetch_gold_data():
-    # 1h interval, 5d range (ચાર્ટ માટે વધુ કેન્ડલ જોઈએ)
-    url = "https://query1.finance.yahoo.com/v8/finance/chart/GC=F?interval=1h&range=5d"
+    # 5m interval (દર 5 મિનિટે ભાવ), 1d range (આજનો ડેટા)
+    url = "https://query1.finance.yahoo.com/v8/finance/chart/GC=F?interval=5m&range=1d"
     headers = {'User-Agent': 'Mozilla/5.0'}
     
     try:
@@ -45,35 +44,30 @@ def fetch_gold_data():
         
         result = data['chart']['result'][0]
         timestamps = result['timestamp']
-        quotes = result['indicators']['quote'][0]
-        closes = quotes['close']
-        opens = quotes['open']
-        highs = quotes['high']
-        lows = quotes['low']
+        closes = result['indicators']['quote'][0]['close']
+        highs = result['indicators']['quote'][0]['high']
+        lows = result['indicators']['quote'][0]['low']
         
         # ખાલી ડેટા ફિલ્ટર કરો
         valid_data = []
         for i in range(len(timestamps)):
-            if closes[i] is not None and opens[i] is not None and highs[i] is not None and lows[i] is not None:
+            if closes[i] is not None:
                 valid_data.append({
                     "time": datetime.fromtimestamp(timestamps[i]),
-                    "open": opens[i],
-                    "high": highs[i],
-                    "low": lows[i],
-                    "close": closes[i]
+                    "close": closes[i],
+                    "high": highs[i] if highs[i] else closes[i],
+                    "low": lows[i] if lows[i] else closes[i]
                 })
         
         current_price = valid_data[-1]["close"]
         
-        # ટ્રેન્ડ લોજિક
+        # સરળ ટ્રેન્ડ લોજિક (છેલ્લા 20 કેન્ડલની સરેરાશ)
         sma_20 = sum([x["close"] for x in valid_data[-20:]]) / 20
-        sma_50 = sum([x["close"] for x in valid_data[-50:]]) / 50
+        h4_trend = "BULL" if current_price > sma_20 else "BEAR"
+        d1_trend = h4_trend # સરળતા માટે
         
-        h4_trend = "BULL" if sma_20 > sma_50 else "BEAR"
-        d1_trend = "BULL" if current_price > sma_50 else "BEAR"
-        
-        recent_high = max([x["high"] for x in valid_data[-10:]])
-        recent_low = min([x["low"] for x in valid_data[-10:]])
+        recent_high = max([x["high"] for x in valid_data[-20:]])
+        recent_low = min([x["low"] for x in valid_data[-20:]])
         
         return {
             "price": current_price,
@@ -81,7 +75,7 @@ def fetch_gold_data():
             "d1": d1_trend,
             "high": recent_high,
             "low": recent_low,
-            "chart_data": valid_data[-30:] # છેલ્લા 30 કેન્ડલ ચાર્ટ માટે
+            "chart_data": valid_data # લાઈન ચાર્ટ માટે આખો ડેટા
         }, None
         
     except Exception as e:
@@ -131,40 +125,23 @@ if data:
     st.caption(f"Last update: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} · Symbol: {SYMBOL}")
 
     # ==========================================
-    # 📈 લાઈવ ચાર્ટ (Candlestick Chart)
+    # 📈 MT5 જેવો લાઈવ માર્કેટ પ્રાઇસ ચાર્ટ
     # ==========================================
-    st.markdown("### 📈 Live Market Chart (Last 30 Hours)")
+    st.markdown("### 📈 Live Market Price Chart (Today)")
     
     chart_data = data["chart_data"]
+    
+    # Streamlit નો બિલ્ટ-ઇન લાઈન ચાર્ટ વાપરો
+    # ડેટાને ડિક્શનરીમાંથી Pandas DataFrame માં ફેરવો
     times = [x["time"] for x in chart_data]
+    prices = [x["close"] for x in chart_data]
     
-    fig = go.Figure(data=[go.Candlestick(
-        x=times,
-        open=[x["open"] for x in chart_data],
-        high=[x["high"] for x in chart_data],
-        low=[x["low"] for x in chart_data],
-        close=[x["close"] for x in chart_data],
-        increasing_line_color='#10B981', # લીલો (BULL)
-        decreasing_line_color='#EF4444'  # લાલ (BEAR)
-    )])
+    # ચાર્ટ બનાવવા માટે ડેટા ગોઠવો
+    chart_dict = {
+        "Price": prices
+    }
     
-    # ચાર્ટનો લુક સેટ કરો
-    fig.update_layout(
-        template="plotly_dark", 
-        xaxis_rangeslider_visible=False,
-        margin=dict(l=10, r=10, t=10, b=10),
-        height=400,
-        paper_bgcolor='rgba(0,0,0,0)',
-        plot_bgcolor='rgba(0,0,0,0)'
-    )
-    
-    # Entry, SL, TP ની લાઈન ચાર્ટ પર દોરો
-    fig.add_hline(y=entry, line_dash="dash", line_color="#FFD700", annotation_text="ENTRY")
-    fig.add_hline(y=sl, line_dash="dash", line_color="#EF4444", annotation_text="SL")
-    fig.add_hline(y=tp1, line_dash="dash", line_color="#10B981", annotation_text="TP1")
-    fig.add_hline(y=tp2, line_dash="dash", line_color="#10B981", annotation_text="TP2")
-
-    st.plotly_chart(fig, use_container_width=True)
+    st.line_chart(chart_dict, height=350, color="#FFD700")
 
 if st.button("🔄 Refresh now"):
     st.cache_data.clear()
