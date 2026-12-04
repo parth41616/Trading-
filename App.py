@@ -22,7 +22,7 @@ def fmt(v):
     except: return "--"
 
 # 🔴 અહીં નવી કી પેસ્ટ કરો
-API_KEY = "fd513a4322ea48e2b9be96cd2ad2e3c6"
+API_KEY = "4c470e5fed854bbaa4b4c3a38a11499e"
 
 @st.cache_data(ttl=120) # 2 મિનિટ કેશ (લિમિટ બચાવવા)
 def fetch_gold_data():
