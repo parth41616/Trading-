@@ -44,7 +44,7 @@ def calculate_ema(prices, period):
     return ema
 
 # ---------------- 🔥 ગોલ્ડ ડેટા ----------------
-API_KEY = "fd513a4322ea48e2b9be96cd2ad2e3c6"
+API_KEY = "4c470e5fed854bbaa4b4c3a38a11499e"
 
 @st.cache_data(ttl=120)
 def fetch_gold_data():
