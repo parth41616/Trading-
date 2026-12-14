@@ -23,31 +23,28 @@ def fmt(v):
     try: return f"{float(v):.2f}"
     except: return "--"
 
-# ---------------- RSI અને EMA ગણતરી ----------------
+# ---------------- RSI અને EMA ----------------
 def calculate_rsi(prices, period=14):
-    if len(prices) < period + 1:
-        return 50
+    if len(prices) < period + 1: return 50
     deltas = [prices[i] - prices[i-1] for i in range(1, len(prices))]
     gains = [d for d in deltas if d > 0]
     losses = [-d for d in deltas if d < 0]
     avg_gain = sum(gains[-period:]) / period if gains else 0
     avg_loss = sum(losses[-period:]) / period if losses else 0
-    if avg_loss == 0:
-        return 100
+    if avg_loss == 0: return 100
     rs = avg_gain / avg_loss
     return 100 - (100 / (1 + rs))
 
 def calculate_ema(prices, period):
-    if len(prices) < period:
-        return prices[-1]
+    if len(prices) < period: return prices[-1]
     multiplier = 2 / (period + 1)
     ema = sum(prices[:period]) / period
     for p in prices[period:]:
         ema = (p - ema) * multiplier + ema
     return ema
 
-# ---------------- 🔥 ગોલ્ડ ડેટા (તમારી કી સાથે) ----------------
-API_KEY = "4c470e5fed854bbaa4b4c3a38a11499e"
+# ---------------- 🔥 ગોલ્ડ ડેટા ----------------
+API_KEY = "fd513a4322ea48e2b9be96cd2ad2e3c6"
 
 @st.cache_data(ttl=120)
 def fetch_gold_data():
@@ -75,19 +72,25 @@ def fetch_gold_data():
         elif rsi < 30:
             warning_text = "⚠️ OVERSOLD: ભાવ ખૂબ નીચે છે. ટૂંક સમયમાં BULL ટ્રેન્ડ શરૂ થઈ શકે છે."
             
-        # 2. Perfect Signal
+        # 2. Signal Logic
         if ema_20 > ema_50 and rsi > 50 and rsi < 70:
             signal_text = "STRONG BUY (BULL)"
             signal_color = "green"
+            trend_dir = "BULL"
         elif ema_20 < ema_50 and rsi < 50 and rsi > 30:
             signal_text = "STRONG SELL (BEAR)"
             signal_color = "red"
+            trend_dir = "BEAR"
         elif ema_20 > ema_50:
             signal_text = "WEAK BULL (સાવચેત રહો)"
             signal_color = "green"
+            trend_dir = "BULL"
         elif ema_20 < ema_50:
             signal_text = "WEAK BEAR (સાવચેત રહો)"
             signal_color = "red"
+            trend_dir = "BEAR"
+        else:
+            trend_dir = "BULL"  # ડિફોલ્ટ
             
         chart_df = pd.DataFrame({"Price": closes})
         
@@ -97,6 +100,7 @@ def fetch_gold_data():
             "signal_color": signal_color,
             "warning": warning_text,
             "rsi": rsi,
+            "trend_dir": trend_dir,
             "chart_df": chart_df
         }, None
     except Exception as e:
@@ -115,26 +119,25 @@ elif gold_data:
     color = gold_data["signal_color"]
     rsi = gold_data["rsi"]
     warning = gold_data["warning"]
+    trend_dir = gold_data["trend_dir"]
     
     if warning:
         st.markdown(f'<div class="warning-box">{warning}</div>', unsafe_allow_html=True)
     
     st.markdown(f'<div class="row">{card("AI Signal", signal, color)}{card("RSI", fmt(rsi), "gold" if 30 < rsi < 70 else "red")}</div>', unsafe_allow_html=True)
     
-    if "BUY" in signal:
-        entry = price
-        sl = entry * 0.995
-        tp1 = entry * 1.005
-        tp2 = entry * 1.010
-        st.markdown(f'<div class="row">{card("ENTRY", fmt(entry), "gold")}{card("SL", fmt(sl), "red")}{card("TP1", fmt(tp1), "green")}{card("TP2", fmt(tp2), "green")}</div>', unsafe_allow_html=True)
-    elif "SELL" in signal:
-        entry = price
-        sl = entry * 1.005
-        tp1 = entry * 0.995
-        tp2 = entry * 0.990
-        st.markdown(f'<div class="row">{card("ENTRY", fmt(entry), "gold")}{card("SL", fmt(sl), "red")}{card("TP1", fmt(tp1), "green")}{card("TP2", fmt(tp2), "green")}</div>', unsafe_allow_html=True)
+    # 🔥 હવે લેવલ્સ હંમેશા દેખાશે (ટ્રેન્ડ મુજબ દિશા બદલાશે)
+    entry = price
+    if trend_dir == "BULL":
+        sl = entry * 0.995    # 0.5% નીચે
+        tp1 = entry * 1.005   # 0.5% ઉપર
+        tp2 = entry * 1.010   # 1.0% ઉપર
     else:
-        st.info("હાલમાં કોઈ પક્કો સિગ્નલ નથી. માર્કેટની દિશા સ્પષ્ટ થાય ત્યાં સુધી રાહ જુઓ.")
+        sl = entry * 1.005    # 0.5% ઉપર
+        tp1 = entry * 0.995   # 0.5% નીચે
+        tp2 = entry * 0.990   # 1.0% નીચે
+
+    st.markdown(f'<div class="row">{card("ENTRY", fmt(entry), "gold")}{card("SL", fmt(sl), "red")}{card("TP1", fmt(tp1), "green")}{card("TP2", fmt(tp2), "green")}</div>', unsafe_allow_html=True)
     
     st.metric("વર્તમાન ભાવ (XAU/USD)", fmt(price))
     st.line_chart(gold_data["chart_df"], height=250, color="#FFD700")
