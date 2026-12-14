@@ -46,7 +46,7 @@ def calculate_ema(prices, period):
     return ema
 
 # ---------------- 🔥 1. ગોલ્ડ ડેટા (TwelveData) ----------------
-API_KEY = "4c470e5fed854bbaa4b4c3a38a11499e"
+API_KEY = "18bd0b49ce10477fa98851ad230d6678"
 
 @st.cache_data(ttl=120)
 def fetch_gold_data():
