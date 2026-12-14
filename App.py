@@ -74,7 +74,7 @@ def calculate_adx(highs, lows, closes, period=14):
     return dx
 
 # ---------------- ડેટા ફેચિંગ ----------------
-API_KEY = "18bd0b49ce10477fa98851ad230d6678"
+API_KEY = "295935f98e3448bf8a133beb172155ef"
 
 @st.cache_data(ttl=120)
 def fetch_gold_data():
