@@ -23,7 +23,7 @@ def fmt(v):
     try: return f"{float(v):.2f}"
     except: return "--"
 
-# ---------------- RSI અને EMA ગણતરી માટે ફંક્શન ----------------
+# ---------------- RSI અને EMA ગણતરી ----------------
 def calculate_rsi(prices, period=14):
     if len(prices) < period + 1:
         return 50
@@ -46,8 +46,8 @@ def calculate_ema(prices, period):
         ema = (p - ema) * multiplier + ema
     return ema
 
-# ---------------- ગોલ્ડ ડેટા ----------------
-API_KEY = "API_KEY = "fd513a4322ea48e2b9be96cd2ad2e3c6"" # અહીં તમારી કી પેસ્ટ કરો
+# ---------------- 🔥 ગોલ્ડ ડેટા (તમારી કી સાથે) ----------------
+API_KEY = "fd513a4322ea48e2b9be96cd2ad2e3c6"
 
 @st.cache_data(ttl=120)
 def fetch_gold_data():
@@ -61,23 +61,21 @@ def fetch_gold_data():
         closes = [float(x["close"]) for x in values]
         current_price = closes[-1]
         
-        # ઇન્ડિકેટર્સ
         rsi = calculate_rsi(closes)
         ema_20 = calculate_ema(closes, 20)
         ema_50 = calculate_ema(closes, 50)
         
-        # સ્માર્ટ ટ્રેન્ડ લોજિક
         signal_text = "WAIT"
         signal_color = "gray"
         warning_text = None
         
-        # 1. Early Warning (RSI આધારિત)
+        # 1. Early Warning
         if rsi > 70:
-            warning_text = "⚠️ OVERBOUGHT: ભાવ ખૂબ ઉપર છે. ટૂંક સમયમાં BEAR ટ્રેન્ડ શરૂ થઈ શકે છે (10 પોઈન્ટ પહેલા વોર્નિંગ)."
+            warning_text = "⚠️ OVERBOUGHT: ભાવ ખૂબ ઉપર છે. ટૂંક સમયમાં BEAR ટ્રેન્ડ શરૂ થઈ શકે છે."
         elif rsi < 30:
-            warning_text = "⚠️ OVERSOLD: ભાવ ખૂબ નીચે છે. ટૂંક સમયમાં BULL ટ્રેન્ડ શરૂ થઈ શકે છે (10 પોઈન્ટ પહેલા વોર્નિંગ)."
+            warning_text = "⚠️ OVERSOLD: ભાવ ખૂબ નીચે છે. ટૂંક સમયમાં BULL ટ્રેન્ડ શરૂ થઈ શકે છે."
             
-        # 2. Perfect Signal (EMA + RSI કન્ફર્મેશન)
+        # 2. Perfect Signal
         if ema_20 > ema_50 and rsi > 50 and rsi < 70:
             signal_text = "STRONG BUY (BULL)"
             signal_color = "green"
@@ -91,7 +89,6 @@ def fetch_gold_data():
             signal_text = "WEAK BEAR (સાવચેત રહો)"
             signal_color = "red"
             
-        # ચાર્ટ ડેટા
         chart_df = pd.DataFrame({"Price": closes})
         
         return {
@@ -119,25 +116,22 @@ elif gold_data:
     rsi = gold_data["rsi"]
     warning = gold_data["warning"]
     
-    # Warning બતાવો (જો હોય તો)
     if warning:
         st.markdown(f'<div class="warning-box">{warning}</div>', unsafe_allow_html=True)
     
-    # ટ્રેન્ડ કાર્ડ
     st.markdown(f'<div class="row">{card("AI Signal", signal, color)}{card("RSI", fmt(rsi), "gold" if 30 < rsi < 70 else "red")}</div>', unsafe_allow_html=True)
     
-    # લેવલ્સ (ફક્ત BUY/SELL માં જ બતાવો)
     if "BUY" in signal:
         entry = price
-        sl = entry * 0.995    # 0.5% નીચે SL
-        tp1 = entry * 1.005   # 0.5% ઉપર TP1
-        tp2 = entry * 1.010   # 1.0% ઉપર TP2
+        sl = entry * 0.995
+        tp1 = entry * 1.005
+        tp2 = entry * 1.010
         st.markdown(f'<div class="row">{card("ENTRY", fmt(entry), "gold")}{card("SL", fmt(sl), "red")}{card("TP1", fmt(tp1), "green")}{card("TP2", fmt(tp2), "green")}</div>', unsafe_allow_html=True)
     elif "SELL" in signal:
         entry = price
-        sl = entry * 1.005    # 0.5% ઉપર SL
-        tp1 = entry * 0.995   # 0.5% નીચે TP1
-        tp2 = entry * 0.990   # 1.0% નીચે TP2
+        sl = entry * 1.005
+        tp1 = entry * 0.995
+        tp2 = entry * 0.990
         st.markdown(f'<div class="row">{card("ENTRY", fmt(entry), "gold")}{card("SL", fmt(sl), "red")}{card("TP1", fmt(tp1), "green")}{card("TP2", fmt(tp2), "green")}</div>', unsafe_allow_html=True)
     else:
         st.info("હાલમાં કોઈ પક્કો સિગ્નલ નથી. માર્કેટની દિશા સ્પષ્ટ થાય ત્યાં સુધી રાહ જુઓ.")
