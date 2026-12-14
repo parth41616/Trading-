@@ -1,8 +1,9 @@
 import streamlit as st
 import requests
 import pandas as pd
+import yfinance as yf
 
-st.set_page_config(page_title="Gold Perfect Signal Dashboard", layout="centered")
+st.set_page_config(page_title="Gold Macro Filter Dashboard", layout="centered")
 
 # ---------------- CSS ----------------
 st.markdown("""
@@ -12,6 +13,7 @@ st.markdown("""
 .value { font-size: 16px; font-weight: bold; margin-top: 4px; }
 .red { color: #EF4444; } .green { color: #10B981; } .gold { color: #FFD700; } .gray { color: #9CA3AF; }
 .warning-box { background-color: #78350f; border: 1px solid #f59e0b; padding: 15px; border-radius: 8px; text-align: center; margin: 10px 0; color: #fcd34d; font-weight: bold;}
+.macro-box { background-color: #1f2937; padding: 10px; border-radius: 8px; text-align: center; margin-top: 10px; border: 1px solid #374151; }
 .row { display: flex; justify-content: space-between; gap: 10px; margin-top: 10px; }
 </style>
 """, unsafe_allow_html=True)
@@ -43,8 +45,8 @@ def calculate_ema(prices, period):
         ema = (p - ema) * multiplier + ema
     return ema
 
-# ---------------- 🔥 ગોલ્ડ ડેટા ----------------
-API_KEY = "4c470e5fed854bbaa4b4c3a38a11499e"
+# ---------------- 🔥 1. ગોલ્ડ ડેટા (TwelveData) ----------------
+API_KEY = "fd513a4322ea48e2b9be96cd2ad2e3c6"
 
 @st.cache_data(ttl=120)
 def fetch_gold_data():
@@ -62,82 +64,138 @@ def fetch_gold_data():
         ema_20 = calculate_ema(closes, 20)
         ema_50 = calculate_ema(closes, 50)
         
-        signal_text = "WAIT"
-        signal_color = "gray"
-        warning_text = None
-        
-        # 1. Early Warning
-        if rsi > 70:
-            warning_text = "⚠️ OVERBOUGHT: ભાવ ખૂબ ઉપર છે. ટૂંક સમયમાં BEAR ટ્રેન્ડ શરૂ થઈ શકે છે."
-        elif rsi < 30:
-            warning_text = "⚠️ OVERSOLD: ભાવ ખૂબ નીચે છે. ટૂંક સમયમાં BULL ટ્રેન્ડ શરૂ થઈ શકે છે."
-            
-        # 2. Signal Logic
-        if ema_20 > ema_50 and rsi > 50 and rsi < 70:
-            signal_text = "STRONG BUY (BULL)"
-            signal_color = "green"
-            trend_dir = "BULL"
-        elif ema_20 < ema_50 and rsi < 50 and rsi > 30:
-            signal_text = "STRONG SELL (BEAR)"
-            signal_color = "red"
-            trend_dir = "BEAR"
-        elif ema_20 > ema_50:
-            signal_text = "WEAK BULL (સાવચેત રહો)"
-            signal_color = "green"
-            trend_dir = "BULL"
-        elif ema_20 < ema_50:
-            signal_text = "WEAK BEAR (સાવચેત રહો)"
-            signal_color = "red"
-            trend_dir = "BEAR"
-        else:
-            trend_dir = "BULL"  # ડિફોલ્ટ
-            
         chart_df = pd.DataFrame({"Price": closes})
         
         return {
             "price": current_price, 
-            "signal": signal_text, 
-            "signal_color": signal_color,
-            "warning": warning_text,
             "rsi": rsi,
-            "trend_dir": trend_dir,
+            "ema_20": ema_20,
+            "ema_50": ema_50,
             "chart_df": chart_df
         }, None
     except Exception as e:
         return None, str(e)
 
+# ---------------- 🔥 2. મેક્રો ફિલ્ટર (DXY + Yield) ----------------
+@st.cache_data(ttl=300) # 5 મિનિટ કેશ
+def fetch_macro_data():
+    try:
+        # ડોલર ઇન્ડેક્સ (DXY) - 5 દિવસનો ડેટા
+        dxy = yf.Ticker("DX-Y.NYB").history(period="5d", interval="1h")
+        dxy_now = float(dxy['Close'].iloc[-1])
+        dxy_prev = float(dxy['Close'].iloc[-5])
+        dxy_trend = "BULL" if dxy_now > dxy_prev else "BEAR"  # BULL = ડોલર મજબૂત
+        
+        # US 10-Year Treasury Yield
+        tnx = yf.Ticker("^TNX").history(period="5d", interval="1h")
+        yield_now = float(tnx['Close'].iloc[-1])
+        yield_prev = float(tnx['Close'].iloc[-5])
+        yield_trend = "UP" if yield_now > yield_prev else "DOWN"
+        
+        return {
+            "dxy_price": dxy_now,
+            "dxy_trend": dxy_trend,
+            "yield_price": yield_now,
+            "yield_trend": yield_trend
+        }, None
+    except Exception as e:
+        return {"dxy_price": 0, "dxy_trend": "N/A", "yield_price": 0, "yield_trend": "N/A"}, None
+
 # ---------------- UI ----------------
-st.title("🥇 Gold Perfect Signal")
+st.title("🥇 Gold Macro Filter Dashboard")
 
 gold_data, err = fetch_gold_data()
+macro, _ = fetch_macro_data()
 
 if err:
     st.error(err)
 elif gold_data:
     price = gold_data["price"]
-    signal = gold_data["signal"]
-    color = gold_data["signal_color"]
     rsi = gold_data["rsi"]
-    warning = gold_data["warning"]
-    trend_dir = gold_data["trend_dir"]
+    ema_20 = gold_data["ema_20"]
+    ema_50 = gold_data["ema_50"]
     
-    if warning:
-        st.markdown(f'<div class="warning-box">{warning}</div>', unsafe_allow_html=True)
+    # મેક્રો ડેટા
+    dxy_trend = macro["dxy_trend"]
+    yield_trend = macro["yield_trend"]
     
-    st.markdown(f'<div class="row">{card("AI Signal", signal, color)}{card("RSI", fmt(rsi), "gold" if 30 < rsi < 70 else "red")}</div>', unsafe_allow_html=True)
+    # 🔥 સ્માર્ટ લોજિક (મેક્રો ફિલ્ટર સાથે)
+    signal_text = "WAIT"
+    signal_color = "gray"
+    trend_dir = None
+    warning_text = None
+    macro_warning = None
     
-    # 🔥 હવે લેવલ્સ હંમેશા દેખાશે (ટ્રેન્ડ મુજબ દિશા બદલાશે)
-    entry = price
+    # 1. Early Warning (RSI)
+    if rsi > 70:
+        warning_text = "⚠️ OVERBOUGHT: ભાવ ખૂબ ઉપર છે. ટૂંક સમયમાં BEAR ટ્રેન્ડ શરૂ થઈ શકે છે."
+    elif rsi < 30:
+        warning_text = "⚠️ OVERSOLD: ભાવ ખૂબ નીચે છે. ટૂંક સમયમાં BULL ટ્રેન્ડ શરૂ થઈ શકે છે."
+    
+    # 2. મેક્રો ચેક (સોનાની વિરુદ્ધ છે કે નહીં?)
+    macro_bearish_for_gold = (dxy_trend == "BULL" and yield_trend == "UP")
+    macro_bullish_for_gold = (dxy_trend == "BEAR" and yield_trend == "DOWN")
+    
+    if macro_bearish_for_gold:
+        macro_warning = "🚫 મેક્રો સોના વિરુદ્ધ છે: ડોલર મજબૂત + યીલ્ડ વધી રહ્યું છે. BUY ટાળો."
+    elif macro_bullish_for_gold:
+        macro_warning = "✅ મેક્રો સોનાની તરફેણમાં છે: ડોલર નબળો + યીલ્ડ ઘટી રહ્યું છે."
+    
+    # 3. સિગ્નલ લોજિક (મેક્રો ફિલ્ટર સાથે)
+    if ema_20 > ema_50 and rsi > 55:
+        if macro_bearish_for_gold:
+            signal_text = "WAIT (મેક્રો વિરુદ્ધ)"
+            signal_color = "gray"
+            trend_dir = None
+        else:
+            signal_text = "STRONG BUY (BULL)"
+            signal_color = "green"
+            trend_dir = "BULL"
+    elif ema_20 < ema_50 and rsi < 45:
+        if macro_bullish_for_gold:
+            signal_text = "WAIT (મેક્રો વિરુદ્ધ)"
+            signal_color = "gray"
+            trend_dir = None
+        else:
+            signal_text = "STRONG SELL (BEAR)"
+            signal_color = "red"
+            trend_dir = "BEAR"
+    elif ema_20 > ema_50:
+        signal_text = "WEAK BULL (સાવચેત)"
+        signal_color = "green"
+        trend_dir = "BULL"
+    elif ema_20 < ema_50:
+        signal_text = "WEAK BEAR (સાવચેત)"
+        signal_color = "red"
+        trend_dir = "BEAR"
+
+    # Warning બતાવો
+    if warning_text:
+        st.markdown(f'<div class="warning-box">{warning_text}</div>', unsafe_allow_html=True)
+    if macro_warning:
+        st.markdown(f'<div class="macro-box">{macro_warning}</div>', unsafe_allow_html=True)
+    
+    # ટ્રેન્ડ અને RSI કાર્ડ્સ
+    st.markdown(f'<div class="row">{card("AI Signal", signal_text, signal_color)}{card("RSI", fmt(rsi), "gold" if 30 < rsi < 70 else "red")}</div>', unsafe_allow_html=True)
+    
+    # 🔥 લેવલ્સ હંમેશા દેખાશે (જો trend_dir હોય તો જ)
     if trend_dir == "BULL":
+        entry = price
         sl = entry * 0.995    # 0.5% નીચે
         tp1 = entry * 1.005   # 0.5% ઉપર
         tp2 = entry * 1.010   # 1.0% ઉપર
-    else:
+        st.markdown(f'<div class="row">{card("ENTRY", fmt(entry), "gold")}{card("SL", fmt(sl), "red")}{card("TP1", fmt(tp1), "green")}{card("TP2", fmt(tp2), "green")}</div>', unsafe_allow_html=True)
+    elif trend_dir == "BEAR":
+        entry = price
         sl = entry * 1.005    # 0.5% ઉપર
         tp1 = entry * 0.995   # 0.5% નીચે
         tp2 = entry * 0.990   # 1.0% નીચે
-
-    st.markdown(f'<div class="row">{card("ENTRY", fmt(entry), "gold")}{card("SL", fmt(sl), "red")}{card("TP1", fmt(tp1), "green")}{card("TP2", fmt(tp2), "green")}</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="row">{card("ENTRY", fmt(entry), "gold")}{card("SL", fmt(sl), "red")}{card("TP1", fmt(tp1), "green")}{card("TP2", fmt(tp2), "green")}</div>', unsafe_allow_html=True)
+    else:
+        st.info("હાલમાં કોઈ પક્કો સિગ્નલ નથી. મેક્રો અને માર્કેટની દિશા સ્પષ્ટ થાય ત્યાં સુધી રાહ જુઓ.")
+    
+    # મેક્રો ડેટા ડિસ્પ્લે
+    st.markdown(f'<div class="row">{card("DXY Trend", dxy_trend, "green" if dxy_trend=="BEAR" else "red")}{card("Yield Trend", yield_trend, "green" if yield_trend=="DOWN" else "red")}</div>', unsafe_allow_html=True)
     
     st.metric("વર્તમાન ભાવ (XAU/USD)", fmt(price))
     st.line_chart(gold_data["chart_df"], height=250, color="#FFD700")
