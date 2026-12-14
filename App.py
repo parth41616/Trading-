@@ -47,7 +47,7 @@ def calculate_ema(prices, period):
     return ema
 
 # ---------------- ગોલ્ડ ડેટા ----------------
-API_KEY = "YOUR_API_KEY_HERE" # અહીં તમારી કી પેસ્ટ કરો
+API_KEY = "API_KEY = "fd513a4322ea48e2b9be96cd2ad2e3c6"" # અહીં તમારી કી પેસ્ટ કરો
 
 @st.cache_data(ttl=120)
 def fetch_gold_data():
