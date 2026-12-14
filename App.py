@@ -1,9 +1,10 @@
 import streamlit as st
 import requests
 import pandas as pd
+import numpy as np
 import yfinance as yf
 
-st.set_page_config(page_title="Gold Macro + RSI Dashboard", layout="centered")
+st.set_page_config(page_title="Gold Pro Dashboard", layout="centered")
 
 # ---------------- CSS ----------------
 st.markdown("""
@@ -25,7 +26,15 @@ def fmt(v):
     try: return f"{float(v):.2f}"
     except: return "--"
 
-# ---------------- RSI અને EMA ----------------
+# ---------------- ઇન્ડિકેટર ફંક્શન્સ ----------------
+def calculate_ema(prices, period):
+    if len(prices) < period: return prices[-1]
+    multiplier = 2 / (period + 1)
+    ema = sum(prices[:period]) / period
+    for p in prices[period:]:
+        ema = (p - ema) * multiplier + ema
+    return ema
+
 def calculate_rsi(prices, period=14):
     if len(prices) < period + 1: return 50
     deltas = [prices[i] - prices[i-1] for i in range(1, len(prices))]
@@ -37,20 +46,39 @@ def calculate_rsi(prices, period=14):
     rs = avg_gain / avg_loss
     return 100 - (100 / (1 + rs))
 
-def calculate_ema(prices, period):
-    if len(prices) < period: return prices[-1]
-    multiplier = 2 / (period + 1)
-    ema = sum(prices[:period]) / period
-    for p in prices[period:]:
-        ema = (p - ema) * multiplier + ema
-    return ema
+def calculate_atr(highs, lows, closes, period=14):
+    if len(closes) < period + 1: return 0
+    trs = []
+    for i in range(1, len(closes)):
+        tr = max(highs[i] - lows[i], abs(highs[i] - closes[i-1]), abs(lows[i] - closes[i-1]))
+        trs.append(tr)
+    return sum(trs[-period:]) / period
 
-# ---------------- 🔥 1. ગોલ્ડ ડેટા (TwelveData) ----------------
-API_KEY = "18bd0b49ce10477fa98851ad230d6678"
+def calculate_adx(highs, lows, closes, period=14):
+    if len(closes) < period * 2: return 0
+    plus_dm = []
+    minus_dm = []
+    trs = []
+    for i in range(1, len(closes)):
+        up_move = highs[i] - highs[i-1]
+        down_move = lows[i-1] - lows[i]
+        plus_dm.append(up_move if (up_move > down_move and up_move > 0) else 0)
+        minus_dm.append(down_move if (down_move > up_move and down_move > 0) else 0)
+        tr = max(highs[i] - lows[i], abs(highs[i] - closes[i-1]), abs(lows[i] - closes[i-1]))
+        trs.append(tr)
+    
+    if sum(trs[-period:]) == 0: return 0
+    plus_di = 100 * (sum(plus_dm[-period:]) / sum(trs[-period:]))
+    minus_di = 100 * (sum(minus_dm[-period:]) / sum(trs[-period:]))
+    dx = 100 * abs(plus_di - minus_di) / (plus_di + minus_di) if (plus_di + minus_di) != 0 else 0
+    return dx
+
+# ---------------- ડેટા ફેચિંગ ----------------
+API_KEY = "fd513a4322ea48e2b9be96cd2ad2e3c6"
 
 @st.cache_data(ttl=120)
 def fetch_gold_data():
-    url = f"https://api.twelvedata.com/time_series?symbol=XAU/USD&interval=5min&outputsize=50&apikey={API_KEY}"
+    url = f"https://api.twelvedata.com/time_series?symbol=XAU/USD&interval=5min&outputsize=100&apikey={API_KEY}"
     try:
         res = requests.get(url, timeout=10).json()
         if "values" not in res:
@@ -58,53 +86,74 @@ def fetch_gold_data():
         
         values = res["values"][::-1]
         closes = [float(x["close"]) for x in values]
-        current_price = closes[-1]
+        highs = [float(x["high"]) for x in values]
+        lows = [float(x["low"]) for x in values]
+        volumes = [float(x.get("volume", 0)) for x in values]
         
+        current_price = closes[-1]
         rsi = calculate_rsi(closes)
         ema_20 = calculate_ema(closes, 20)
         ema_50 = calculate_ema(closes, 50)
+        atr = calculate_atr(highs, lows, closes)
+        adx = calculate_adx(highs, lows, closes)
         
         chart_df = pd.DataFrame({"Price": closes})
         
         return {
-            "price": current_price, 
-            "rsi": rsi,
-            "ema_20": ema_20,
-            "ema_50": ema_50,
-            "chart_df": chart_df
+            "price": current_price, "rsi": rsi, "ema_20": ema_20, "ema_50": ema_50,
+            "atr": atr, "adx": adx, "closes": closes, "highs": highs, "lows": lows,
+            "volumes": volumes, "chart_df": chart_df
         }, None
     except Exception as e:
         return None, str(e)
 
-# ---------------- 🔥 2. મેક્રો ફિલ્ટર (DXY + Yield) ----------------
+@st.cache_data(ttl=300)
+def fetch_h4_d1_trend():
+    try:
+        # H4 ટ્રેન્ડ (Yahoo Finance થી)
+        h4 = yf.Ticker("GC=F").history(period="5d", interval="1h")
+        if not h4.empty:
+            h4_ema20 = float(h4['Close'].ewm(span=20, adjust=False).mean().iloc[-1])
+            h4_ema50 = float(h4['Close'].ewm(span=50, adjust=False).mean().iloc[-1])
+            h4_trend = "BULL" if h4_ema20 > h4_ema50 else "BEAR"
+        else:
+            h4_trend = "N/A"
+
+        # D1 ટ્રેન્ડ
+        d1 = yf.Ticker("GC=F").history(period="1mo", interval="1d")
+        if not d1.empty:
+            d1_ema20 = float(d1['Close'].ewm(span=20, adjust=False).mean().iloc[-1])
+            d1_ema50 = float(d1['Close'].ewm(span=50, adjust=False).mean().iloc[-1])
+            d1_trend = "BULL" if d1_ema20 > d1_ema50 else "BEAR"
+        else:
+            d1_trend = "N/A"
+
+        return {"h4_trend": h4_trend, "d1_trend": d1_trend}, None
+    except Exception as e:
+        return {"h4_trend": "N/A", "d1_trend": "N/A"}, None
+
 @st.cache_data(ttl=300)
 def fetch_macro_data():
     try:
-        # ડોલર ઇન્ડેક્સ (DXY)
         dxy = yf.Ticker("DX-Y.NYB").history(period="5d", interval="1h")
         dxy_now = float(dxy['Close'].iloc[-1])
         dxy_prev = float(dxy['Close'].iloc[-5])
         dxy_trend = "BULL" if dxy_now > dxy_prev else "BEAR"
-        
-        # US 10-Year Treasury Yield
+
         tnx = yf.Ticker("^TNX").history(period="5d", interval="1h")
         yield_now = float(tnx['Close'].iloc[-1])
         yield_prev = float(tnx['Close'].iloc[-5])
         yield_trend = "UP" if yield_now > yield_prev else "DOWN"
-        
-        return {
-            "dxy_price": dxy_now,
-            "dxy_trend": dxy_trend,
-            "yield_price": yield_now,
-            "yield_trend": yield_trend
-        }, None
+
+        return {"dxy_trend": dxy_trend, "yield_trend": yield_trend}, None
     except Exception as e:
-        return {"dxy_price": 0, "dxy_trend": "N/A", "yield_price": 0, "yield_trend": "N/A"}, None
+        return {"dxy_trend": "N/A", "yield_trend": "N/A"}, None
 
 # ---------------- UI ----------------
-st.title("🥇 Gold Macro + RSI Dashboard")
+st.title("🥇 Gold Pro Dashboard (ADX + ATR + Multi-Timeframe)")
 
 gold_data, err = fetch_gold_data()
+h4d1, _ = fetch_h4_d1_trend()
 macro, _ = fetch_macro_data()
 
 if err:
@@ -114,106 +163,93 @@ elif gold_data:
     rsi = gold_data["rsi"]
     ema_20 = gold_data["ema_20"]
     ema_50 = gold_data["ema_50"]
+    atr = gold_data["atr"]
+    adx = gold_data["adx"]
     
+    h4_trend = h4d1["h4_trend"]
+    d1_trend = h4d1["d1_trend"]
     dxy_trend = macro["dxy_trend"]
     yield_trend = macro["yield_trend"]
     
-    # 🔥 RSI મુજબ નિર્ણય
-    if rsi > 70:
-        rsi_signal = "SELL ⬇️ (ઓવરબોટ)"
-        rsi_color = "red"
-    elif rsi < 30:
-        rsi_signal = "BUY ⬆️ (ઓવરસોલ્ડ)"
-        rsi_color = "green"
-    elif rsi > 50:
-        rsi_signal = "BUY ⬆️ (મજબૂત)"
-        rsi_color = "green"
-    elif rsi < 50:
-        rsi_signal = "SELL ⬇️ (નબળું)"
-        rsi_color = "red"
-    else:
-        rsi_signal = "WAIT (સંતુલિત)"
-        rsi_color = "gold"
+    # 🔥 RSI સિગ્નલ
+    if rsi > 70: rsi_signal, rsi_color = "SELL ⬇️ (ઓવરબોટ)", "red"
+    elif rsi < 30: rsi_signal, rsi_color = "BUY ⬆️ (ઓવરસોલ્ડ)", "green"
+    elif rsi > 50: rsi_signal, rsi_color = "BUY ⬆️ (મજબૂત)", "green"
+    elif rsi < 50: rsi_signal, rsi_color = "SELL ⬇️ (નબળું)", "red"
+    else: rsi_signal, rsi_color = "WAIT (સંતુલિત)", "gold"
     
-    # 🔥 સ્માર્ટ સિગ્નલ લોજિક
-    signal_text = "WAIT"
+    # 🔥 મુખ્ય સિગ્નલ લોજિક
+    signal_text = "WAIT (પક્કો સિગ્નલ નથી)"
     signal_color = "gray"
     trend_dir = None
-    warning_text = None
-    macro_warning = None
+    reasons = []
     
-    if rsi > 70:
-        warning_text = "⚠️ OVERBOUGHT: ભાવ ખૂબ ઉપર છે. ટૂંક સમયમાં BEAR ટ્રેન્ડ શરૂ થઈ શકે છે."
-    elif rsi < 30:
-        warning_text = "⚠️ OVERSOLD: ભાવ ખૂબ નીચે છે. ટૂંક સમયમાં BULL ટ્રેન્ડ શરૂ થઈ શકે છે."
+    macro_bearish = (dxy_trend == "BULL" and yield_trend == "UP")
+    macro_bullish = (dxy_trend == "BEAR" and yield_trend == "DOWN")
     
-    macro_bearish_for_gold = (dxy_trend == "BULL" and yield_trend == "UP")
-    macro_bullish_for_gold = (dxy_trend == "BEAR" and yield_trend == "DOWN")
+    # શરતો ચેક કરો
+    if adx < 20:
+        reasons.append("ADX નીચું છે (ટ્રેન્ડ નથી)")
+    if h4_trend == "BEAR" and d1_trend == "BEAR" and ema_20 > ema_50:
+        reasons.append("H4/D1 BEAR છે, 5m BUY ના કરો")
+    if h4_trend == "BULL" and d1_trend == "BULL" and ema_20 < ema_50:
+        reasons.append("H4/D1 BULL છે, 5m SELL ના કરો")
+    if macro_bearish and ema_20 > ema_50:
+        reasons.append("મેક્રો સોના વિરુદ્ધ છે (DXY/Yield)")
+    if macro_bullish and ema_20 < ema_50:
+        reasons.append("મેક્રો સોનાની તરફેણમાં છે (DXY/Yield)")
     
-    if macro_bearish_for_gold:
-        macro_warning = "🚫 મેક્રો સોના વિરુદ્ધ છે: ડોલર મજબૂત + યીલ્ડ વધી રહ્યું છે. BUY ટાળો."
-    elif macro_bullish_for_gold:
-        macro_warning = "✅ મેક્રો સોનાની તરફેણમાં છે: ડોલર નબળો + યીલ્ડ ઘટી રહ્યું છે."
-    
-    if ema_20 > ema_50 and rsi > 55:
-        if macro_bearish_for_gold:
-            signal_text = "WAIT (મેક્રો વિરુદ્ધ)"
-            signal_color = "gray"
-            trend_dir = None
-        else:
-            signal_text = "STRONG BUY (BULL)"
-            signal_color = "green"
-            trend_dir = "BULL"
-    elif ema_20 < ema_50 and rsi < 45:
-        if macro_bullish_for_gold:
-            signal_text = "WAIT (મેક્રો વિરુદ્ધ)"
-            signal_color = "gray"
-            trend_dir = None
-        else:
-            signal_text = "STRONG SELL (BEAR)"
-            signal_color = "red"
-            trend_dir = "BEAR"
-    elif ema_20 > ema_50:
-        signal_text = "WEAK BULL (સાવચેત)"
-        signal_color = "green"
-        trend_dir = "BULL"
-    elif ema_20 < ema_50:
-        signal_text = "WEAK BEAR (સાવચેત)"
-        signal_color = "red"
-        trend_dir = "BEAR"
+    # સિગ્નલ નક્કી કરો
+    if not reasons:
+        if ema_20 > ema_50 and rsi > 55:
+            signal_text, signal_color, trend_dir = "STRONG BUY (BULL)", "green", "BULL"
+        elif ema_20 < ema_50 and rsi < 45:
+            signal_text, signal_color, trend_dir = "STRONG SELL (BEAR)", "red", "BEAR"
+        elif ema_20 > ema_50:
+            signal_text, signal_color, trend_dir = "WEAK BULL (સાવચેત)", "green", "BULL"
+        elif ema_20 < ema_50:
+            signal_text, signal_color, trend_dir = "WEAK BEAR (સાવચેત)", "red", "BEAR"
+    else:
+        signal_text = "WAIT: " + " | ".join(reasons[:2])
+        signal_color = "gray"
+        trend_dir = None
 
-    if warning_text:
-        st.markdown(f'<div class="warning-box">{warning_text}</div>', unsafe_allow_html=True)
-    if macro_warning:
-        st.markdown(f'<div class="macro-box">{macro_warning}</div>', unsafe_allow_html=True)
+    # ⚠️ ચેતવણી બતાવો
+    if rsi > 70:
+        st.markdown('<div class="warning-box">⚠️ OVERBOUGHT: ટૂંક સમયમાં BEAR શરૂ થઈ શકે છે.</div>', unsafe_allow_html=True)
+    elif rsi < 30:
+        st.markdown('<div class="warning-box">⚠️ OVERSOLD: ટૂંક સમયમાં BULL શરૂ થઈ શકે છે.</div>', unsafe_allow_html=True)
     
-    # ટ્રેન્ડ અને RSI કાર્ડ્સ (RSI માં BUY/SELL સાથે)
-    st.markdown(
-        f'<div class="row">'
-        f'{card("AI Signal", signal_text, signal_color)}'
-        f'{card(f"RSI ({fmt(rsi)})", rsi_signal, rsi_color)}'
-        f'</div>', 
-        unsafe_allow_html=True
-    )
+    if macro_bearish:
+        st.markdown('<div class="macro-box">🚫 મેક્રો સોના વિરુદ્ધ: ડોલર મજબૂત + યીલ્ડ UP. BUY ટાળો.</div>', unsafe_allow_html=True)
+    elif macro_bullish:
+        st.markdown('<div class="macro-box">✅ મેક્રો સોનાની તરફેણમાં: ડોલર નબળો + યીલ્ડ DOWN.</div>', unsafe_allow_html=True)
     
-    # લેવલ્સ
+    # કાર્ડ્સ
+    st.markdown(f'<div class="row">{card("AI Signal", signal_text, signal_color)}{card(f"RSI ({fmt(rsi)})", rsi_signal, rsi_color)}</div>', unsafe_allow_html=True)
+    
+    # ઇન્ડિકેટર કાર્ડ્સ
+    adx_color = "green" if adx > 25 else ("gold" if adx > 20 else "red")
+    st.markdown(f'<div class="row">{card("ADX", fmt(adx), adx_color)}{card("ATR", fmt(atr), "gold")}{card("H4 Trend", h4_trend, "green" if h4_trend=="BULL" else "red")}{card("D1 Trend", d1_trend, "green" if d1_trend=="BULL" else "red")}</div>', unsafe_allow_html=True)
+    
+    # લેવલ્સ (ATR આધારિત)
     if trend_dir == "BULL":
         entry = price
-        sl = entry * 0.995
-        tp1 = entry * 1.005
-        tp2 = entry * 1.010
+        sl = entry - (atr * 1.5)
+        tp1 = entry + (atr * 2.0)
+        tp2 = entry + (atr * 3.0)
         st.markdown(f'<div class="row">{card("ENTRY", fmt(entry), "gold")}{card("SL", fmt(sl), "red")}{card("TP1", fmt(tp1), "green")}{card("TP2", fmt(tp2), "green")}</div>', unsafe_allow_html=True)
     elif trend_dir == "BEAR":
         entry = price
-        sl = entry * 1.005
-        tp1 = entry * 0.995
-        tp2 = entry * 0.990
+        sl = entry + (atr * 1.5)
+        tp1 = entry - (atr * 2.0)
+        tp2 = entry - (atr * 3.0)
         st.markdown(f'<div class="row">{card("ENTRY", fmt(entry), "gold")}{card("SL", fmt(sl), "red")}{card("TP1", fmt(tp1), "green")}{card("TP2", fmt(tp2), "green")}</div>', unsafe_allow_html=True)
     else:
-        st.info("હાલમાં કોઈ પક્કો સિગ્નલ નથી. મેક્રો અને માર્કેટની દિશા સ્પષ્ટ થાય ત્યાં સુધી રાહ જુઓ.")
+        st.info("લેવલ્સ બતાવવામાં આવ્યા નથી કારણ કે સિગ્નલ WAIT છે.")
     
     # મેક્રો ડેટા
-    st.markdown(f'<div class="row">{card("DXY Trend", dxy_trend, "green" if dxy_trend=="BEAR" else "red")}{card("Yield Trend", yield_trend, "green" if yield_trend=="DOWN" else "red")}</div>', unsafe_allow_html=True)
+    st.markdown(f'<div class="row">{card("DXY Trend", dxy_trend, "red" if dxy_trend=="BULL" else "green")}{card("Yield Trend", yield_trend, "red" if yield_trend=="UP" else "green")}</div>', unsafe_allow_html=True)
     
     st.metric("વર્તમાન ભાવ (XAU/USD)", fmt(price))
     st.line_chart(gold_data["chart_df"], height=250, color="#FFD700")
