@@ -3,8 +3,10 @@ import requests
 import pandas as pd
 import numpy as np
 import yfinance as yf
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone, timedelta
 
-st.set_page_config(page_title="Gold Smart Money Dashboard", layout="centered")
+st.set_page_config(page_title="Gold Pro Dashboard", layout="centered")
 
 # ---------------- CSS ----------------
 st.markdown("""
@@ -15,6 +17,7 @@ st.markdown("""
 .red { color: #EF4444; } .green { color: #10B981; } .gold { color: #FFD700; } .gray { color: #9CA3AF; }
 .warning-box { background-color: #78350f; border: 1px solid #f59e0b; padding: 15px; border-radius: 8px; text-align: center; margin: 10px 0; color: #fcd34d; font-weight: bold;}
 .macro-box { background-color: #1f2937; padding: 10px; border-radius: 8px; text-align: center; margin-top: 10px; border: 1px solid #374151; }
+.session-box { background-color: #1e3a5f; border: 1px solid #3b82f6; padding: 12px; border-radius: 8px; text-align: center; margin: 10px 0; color: #93c5fd; font-weight: bold; }
 .row { display: flex; justify-content: space-between; gap: 10px; margin-top: 10px; }
 </style>
 """, unsafe_allow_html=True)
@@ -70,11 +73,9 @@ def calculate_adx(highs, lows, closes, period=14):
     dx = 100 * abs(plus_di - minus_di) / (plus_di + minus_di) if (plus_di + minus_di) != 0 else 0
     return dx
 
-# ---------------- 🔥 સ્માર્ટ મની (Smart Money Concepts) ----------------
+# ---------------- 🔥 સ્માર્ટ મની ----------------
 def detect_order_block(highs, lows, closes):
-    """ઓર્ડર બ્લોક ઓળખો: છેલ્લી મોટી કેન્ડલ જેની પાછળ તીવ્ર ચાલ થઈ છે"""
     if len(closes) < 20: return None, None
-    # છેલ્લી 20 કેન્ડલમાં સૌથી મોટો વોલ્યુમ/રેન્જવાળી કેન્ડલ
     ranges = [highs[i] - lows[i] for i in range(len(highs))]
     ob_idx = np.argmax(ranges[-20:])
     ob_high = highs[-20:][ob_idx]
@@ -82,24 +83,68 @@ def detect_order_block(highs, lows, closes):
     return ob_high, ob_low
 
 def detect_liquidity_sweep(highs, lows, closes):
-    """લિક્વિડિટી સ્વીપ: ભાવે અગાઉના હાઈ/લો તોડ્યા પછી તરત પાછો ફર્યો"""
     if len(closes) < 10: return False, False
     recent_high = max(highs[-10:-2])
     recent_low = min(lows[-10:-2])
-    # ભાવે ઉપરનું લિક્વિડિટી તોડ્યું પણ પાછો નીચે આવ્યો (બેરિશ સ્વીપ)
     bearish_sweep = highs[-2] > recent_high and closes[-1] < recent_high
-    # ભાવે નીચેનું લિક્વિડિટી તોડ્યું પણ પાછો ઉપર આવ્યો (બુલિશ સ્વીપ)
     bullish_sweep = lows[-2] < recent_low and closes[-1] > recent_low
     return bullish_sweep, bearish_sweep
 
 def detect_fvg(highs, lows, closes):
-    """ફેર વેલ્યુ ગેપ: સળંગ 3 કેન્ડલમાં ગેપ"""
     if len(closes) < 3: return False, False
-    # બુલિશ FVG: કેન્ડલ 1 નું હાઈ < કેન્ડલ 3 નું લો
     bullish_fvg = highs[-3] < lows[-1]
-    # બેરિશ FVG: કેન્ડલ 1 નું લો > કેન્ડલ 3 નું હાઈ
     bearish_fvg = lows[-3] > highs[-1]
     return bullish_fvg, bearish_fvg
+
+# ---------------- 🔥 1. Economic News Filter (એપમાં દેખાડવાનું નહીં) ----------------
+@st.cache_data(ttl=1800) # 30 મિનિટ કેશ
+def check_high_impact_news():
+    """આજે કે આવતી 12 કલાકમાં High Impact USD ન્યૂઝ છે? (એપમાં દેખાડવાનું નહીં)"""
+    try:
+        url = "https://nfs.faireconomy.media/ff_calendar_thisweek.xml"
+        res = requests.get(url, timeout=10)
+        root = ET.fromstring(res.content)
+        now = datetime.now(timezone.utc)
+        
+        for event in root.findall('event'):
+            def get_text(tag):
+                el = event.find(tag)
+                return el.text if el is not None and el.text is not None else ""
+            
+            country = get_text('country')
+            impact = get_text('impact')
+            date_str = get_text('date')
+            
+            if country == "USD" and impact == "High":
+                try:
+                    event_date = datetime.strptime(date_str, "%m-%d-%Y").replace(tzinfo=timezone.utc)
+                    # જો ન્યૂઝ આજે કે આવતી 12 કલાકમાં હોય
+                    if now - timedelta(hours=2) <= event_date <= now + timedelta(hours=12):
+                        return True
+                except:
+                    continue
+        return False
+    except:
+        return False
+
+# ---------------- 🔥 2. Session Filter ----------------
+def get_active_session():
+    """વર્તમાન સેશન અને દેશ પાછો આપો"""
+    now_utc = datetime.now(timezone.utc)
+    hour = now_utc.hour
+    
+    # લંડન સેશન: 08:00 - 16:30 UTC
+    if 8 <= hour < 16:
+        return "🇬🇧 લંડન સેશન", "BEST", "green"
+    # ન્યૂયોર્ક સેશન: 13:00 - 21:00 UTC (overlap 13-16)
+    elif 13 <= hour < 21:
+        return "🇺🇸 ન્યૂયોર્ક સેશન", "BEST", "green"
+    # એશિયન સેશન: 00:00 - 08:00 UTC
+    elif 0 <= hour < 8:
+        return "🇯🇵 એશિયન સેશન", "LOW VOLATILITY", "gold"
+    # સિડની/સ્પેશિયલ
+    else:
+        return "🌐 ઓફ-સેશન", "LOW VOLATILITY", "gray"
 
 # ---------------- ડેટા ફેચિંગ ----------------
 API_KEY = "295935f98e3448bf8a133beb172155ef"
@@ -116,6 +161,7 @@ def fetch_gold_data():
         closes = [float(x["close"]) for x in values]
         highs = [float(x["high"]) for x in values]
         lows = [float(x["low"]) for x in values]
+        volumes = [float(x.get("volume", 0)) if x.get("volume") else 0 for x in values]
         
         current_price = closes[-1]
         rsi = calculate_rsi(closes)
@@ -124,7 +170,12 @@ def fetch_gold_data():
         atr = calculate_atr(highs, lows, closes)
         adx = calculate_adx(highs, lows, closes)
         
-        # સ્માર્ટ મની ડિટેક્શન
+        # 🔥 3. Volume Confirmation
+        avg_volume = sum(volumes[-20:]) / 20 if sum(volumes[-20:]) > 0 else 0
+        current_volume = volumes[-1] if volumes[-1] > 0 else avg_volume
+        volume_confirmed = (current_volume >= avg_volume * 1.5) if avg_volume > 0 else True
+        
+        # સ્માર્ટ મની
         ob_high, ob_low = detect_order_block(highs, lows, closes)
         bull_sweep, bear_sweep = detect_liquidity_sweep(highs, lows, closes)
         bull_fvg, bear_fvg = detect_fvg(highs, lows, closes)
@@ -136,7 +187,10 @@ def fetch_gold_data():
             "atr": atr, "adx": adx, "chart_df": chart_df,
             "ob_high": ob_high, "ob_low": ob_low,
             "bull_sweep": bull_sweep, "bear_sweep": bear_sweep,
-            "bull_fvg": bull_fvg, "bear_fvg": bear_fvg
+            "bull_fvg": bull_fvg, "bear_fvg": bear_fvg,
+            "volume_confirmed": volume_confirmed,
+            "current_volume": current_volume,
+            "avg_volume": avg_volume
         }, None
     except Exception as e:
         return None, str(e)
@@ -182,11 +236,13 @@ def fetch_macro_data():
         return {"dxy_trend": "N/A", "yield_trend": "N/A"}, None
 
 # ---------------- UI ----------------
-st.title("🥇 Gold Smart Money Dashboard")
+st.title("🥇 Gold Pro Dashboard")
 
 gold_data, err = fetch_gold_data()
 h4d1, _ = fetch_h4_d1_trend()
 macro, _ = fetch_macro_data()
+high_impact_news = check_high_impact_news()
+session_name, session_quality, session_color = get_active_session()
 
 if err:
     st.error(err)
@@ -197,6 +253,7 @@ elif gold_data:
     ema_50 = gold_data["ema_50"]
     atr = gold_data["atr"]
     adx = gold_data["adx"]
+    volume_confirmed = gold_data["volume_confirmed"]
     
     h4_trend = h4d1["h4_trend"]
     d1_trend = h4d1["d1_trend"]
@@ -210,43 +267,46 @@ elif gold_data:
     elif rsi < 50: rsi_signal, rsi_color = "SELL ⬇️ (નબળું)", "red"
     else: rsi_signal, rsi_color = "WAIT (સંતુલિત)", "gold"
     
-    # 🔥 સિગ્નલ લોજિક (સ્માર્ટ મની + મેક્રો + H4/D1)
+    # 🔥 સિગ્નલ લોજિક (બધા ફિલ્ટર સાથે)
     signal_text = "WAIT"
     signal_color = "gray"
     trend_dir = None
     reasons = []
     
     h4_bull = (h4_trend == "BULL")
-    d1_bull = (d1_trend == "BULL")
     macro_bull = (dxy_trend == "BEAR" and yield_trend == "DOWN")
     macro_bear = (dxy_trend == "BULL" and yield_trend == "UP")
-    
-    # ADX ફિલ્ટર
-    if adx < 20:
-        reasons.append("ADX નીચું છે (ટ્રેન્ડ નથી)")
-    
-    # સ્માર્ટ મની પુષ્ટિ (ઓછામાં ઓછા 2 ઘટકો)
     smart_money_bull = (gold_data["bull_sweep"] or gold_data["bull_fvg"])
     smart_money_bear = (gold_data["bear_sweep"] or gold_data["bear_fvg"])
     
+    # ફિલ્ટર ચેક
+    if adx < 20:
+        reasons.append("ADX નીચું (ટ્રેન્ડ નથી)")
+    if high_impact_news:
+        reasons.append("મોટા ન્યૂઝ આવવાના છે")
+    if session_quality == "LOW VOLATILITY":
+        reasons.append("લો વોલેટિલિટી સેશન")
+    if not volume_confirmed:
+        reasons.append("વોલ્યુમ પુષ્ટિ નથી")
+    
     # સિગ્નલ નક્કી કરો
     if not reasons:
-        # BULL શરત: H4/D1 BULL અથવા મેક્રો BULL + 5m EMA/RSI BULL + સ્માર્ટ મની BULL
         if (h4_bull or macro_bull) and ema_20 > ema_50 and rsi > 50 and smart_money_bull:
             signal_text, signal_color, trend_dir = "STRONG BUY (SMC)", "green", "BULL"
-        # BEAR શરત
         elif ((not h4_bull) or macro_bear) and ema_20 < ema_50 and rsi < 50 and smart_money_bear:
             signal_text, signal_color, trend_dir = "STRONG SELL (SMC)", "red", "BEAR"
-        # WEAK સિગ્નલ
         elif ema_20 > ema_50 and rsi > 50:
             signal_text, signal_color, trend_dir = "WEAK BULL (રાહ જુઓ)", "gold", None
         elif ema_20 < ema_50 and rsi < 50:
             signal_text, signal_color, trend_dir = "WEAK BEAR (રાહ જુઓ)", "gold", None
     else:
-        signal_text = "WAIT: " + " | ".join(reasons)
+        signal_text = "WAIT"
         signal_color = "gray"
         trend_dir = None
 
+    # Session બતાવો (તમારી શરત 2 મુજબ)
+    st.markdown(f'<div class="session-box">🌍 હાલનું સેશન: {session_name} ({session_quality})</div>', unsafe_allow_html=True)
+    
     # ⚠️ ચેતવણી
     if rsi > 70:
         st.markdown('<div class="warning-box">⚠️ OVERBOUGHT: ટૂંક સમયમાં BEAR શરૂ થઈ શકે છે.</div>', unsafe_allow_html=True)
@@ -261,15 +321,14 @@ elif gold_data:
     # કાર્ડ્સ
     st.markdown(f'<div class="row">{card("AI Signal", signal_text, signal_color)}{card(f"RSI ({fmt(rsi)})", rsi_signal, rsi_color)}</div>', unsafe_allow_html=True)
     
-    # સ્માર્ટ મની કાર્ડ્સ
     smc_bull_text = "✅" if smart_money_bull else "❌"
     smc_bear_text = "✅" if smart_money_bear else "❌"
     st.markdown(f'<div class="row">{card("Bull Sweep/FVG", smc_bull_text, "green" if smart_money_bull else "gray")}{card("Bear Sweep/FVG", smc_bear_text, "red" if smart_money_bear else "gray")}</div>', unsafe_allow_html=True)
     
     adx_color = "green" if adx > 25 else ("gold" if adx > 20 else "red")
-    st.markdown(f'<div class="row">{card("ADX", fmt(adx), adx_color)}{card("ATR", fmt(atr), "gold")}{card("H4 Trend", h4_trend, "green" if h4_trend=="BULL" else "red")}{card("D1 Trend", d1_trend, "green" if d1_trend=="BULL" else "red")}</div>', unsafe_allow_html=True)
+    st.markdown(f'<div class="row">{card("ADX", fmt(adx), adx_color)}{card("ATR", fmt(atr), "gold")}{card("Volume OK", "✅" if volume_confirmed else "❌", "green" if volume_confirmed else "red")}{card("H4 Trend", h4_trend, "green" if h4_trend=="BULL" else "red")}</div>', unsafe_allow_html=True)
     
-    # લેવલ્સ (ATR આધારિત 1:2 રિસ્ક-રિવોર્ડ)
+    # લેવલ્સ
     entry = price
     if trend_dir == "BULL":
         sl = entry - (atr * 1.5)
