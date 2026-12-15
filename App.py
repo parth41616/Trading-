@@ -3,6 +3,9 @@ import requests
 import pandas as pd
 import numpy as np
 import yfinance as yf
+from datetime import datetime
+import json
+import os
 
 st.set_page_config(page_title="Gold Pro Dashboard", layout="centered")
 
@@ -142,8 +145,21 @@ def fetch_macro_data():
     except Exception as e:
         return {"dxy_trend": "N/A", "yield_trend": "N/A"}, None
 
+# ---------------- Trade Journal (ડાયરી) ----------------
+JOURNAL_FILE = "trade_journal.json"
+
+def load_journal():
+    if os.path.exists(JOURNAL_FILE):
+        with open(JOURNAL_FILE, "r") as f:
+            return json.load(f)
+    return []
+
+def save_journal(journal):
+    with open(JOURNAL_FILE, "w") as f:
+        json.dump(journal, f)
+
 # ---------------- UI ----------------
-st.title("🥇 Gold Pro Dashboard (Bidirectional Signal)")
+st.title("🥇 Gold Pro Dashboard")
 
 gold_data, err = fetch_gold_data()
 h4d1, _ = fetch_h4_d1_trend()
@@ -177,25 +193,18 @@ elif gold_data:
     trend_dir = None
     reasons = []
     
-    # ઉચ્ચ સમયગાળાની દિશા
     h4_bull = (h4_trend == "BULL")
-    d1_bull = (d1_trend == "BULL")
     macro_bull = (dxy_trend == "BEAR" and yield_trend == "DOWN")
     macro_bear = (dxy_trend == "BULL" and yield_trend == "UP")
     
-    # ADX ફિલ્ટર
     if adx < 20:
         reasons.append("ADX નીચું છે (ટ્રેન્ડ નથી)")
     
-    # સિગ્નલ નક્કી કરો
     if not reasons:
-        # BULL શરત: H4/D1 BULL અથવા મેક્રો BULL + 5m EMA/RSI BULL
         if (h4_bull or macro_bull) and ema_20 > ema_50 and rsi > 50:
             signal_text, signal_color, trend_dir = "STRONG BUY (BULL)", "green", "BULL"
-        # BEAR શરત: H4/D1 BEAR અથવા મેક્રો BEAR + 5m EMA/RSI BEAR
         elif ((not h4_bull) or macro_bear) and ema_20 < ema_50 and rsi < 50:
             signal_text, signal_color, trend_dir = "STRONG SELL (BEAR)", "red", "BEAR"
-        # WEAK સિગ્નલ
         elif ema_20 > ema_50:
             signal_text, signal_color, trend_dir = "WEAK BULL (સાવચેત)", "green", "BULL"
         elif ema_20 < ema_50:
@@ -219,31 +228,121 @@ elif gold_data:
     # કાર્ડ્સ
     st.markdown(f'<div class="row">{card("AI Signal", signal_text, signal_color)}{card(f"RSI ({fmt(rsi)})", rsi_signal, rsi_color)}</div>', unsafe_allow_html=True)
     
-    # ઇન્ડિકેટર કાર્ડ્સ
     adx_color = "green" if adx > 25 else ("gold" if adx > 20 else "red")
     st.markdown(f'<div class="row">{card("ADX", fmt(adx), adx_color)}{card("ATR", fmt(atr), "gold")}{card("H4 Trend", h4_trend, "green" if h4_trend=="BULL" else "red")}{card("D1 Trend", d1_trend, "green" if d1_trend=="BULL" else "red")}</div>', unsafe_allow_html=True)
     
-    # લેવલ્સ (ATR આધારિત 1:2 રિસ્ક-રિવોર્ડ)
+    # લેવલ્સ
+    sl_price, tp1_price, tp2_price = 0, 0, 0
     if trend_dir == "BULL":
         entry = price
         sl = entry - (atr * 1.5)
         tp1 = entry + (atr * 2.0)
         tp2 = entry + (atr * 3.0)
+        sl_price, tp1_price, tp2_price = sl, tp1, tp2
         st.markdown(f'<div class="row">{card("ENTRY", fmt(entry), "gold")}{card("SL", fmt(sl), "red")}{card("TP1", fmt(tp1), "green")}{card("TP2", fmt(tp2), "green")}</div>', unsafe_allow_html=True)
     elif trend_dir == "BEAR":
         entry = price
         sl = entry + (atr * 1.5)
         tp1 = entry - (atr * 2.0)
         tp2 = entry - (atr * 3.0)
+        sl_price, tp1_price, tp2_price = sl, tp1, tp2
         st.markdown(f'<div class="row">{card("ENTRY", fmt(entry), "gold")}{card("SL", fmt(sl), "red")}{card("TP1", fmt(tp1), "green")}{card("TP2", fmt(tp2), "green")}</div>', unsafe_allow_html=True)
     else:
         st.info("લેવલ્સ બતાવવામાં આવ્યા નથી કારણ કે સિગ્નલ WAIT છે.")
     
-    # મેક્રો ડેટા
     st.markdown(f'<div class="row">{card("DXY Trend", dxy_trend, "red" if dxy_trend=="BULL" else "green")}{card("Yield Trend", yield_trend, "red" if yield_trend=="UP" else "green")}</div>', unsafe_allow_html=True)
     
     st.metric("વર્તમાન ભાવ (XAU/USD)", fmt(price))
     st.line_chart(gold_data["chart_df"], height=250, color="#FFD700")
+
+# ==========================================
+# 💰 RISK CALCULATOR (Position Sizing)
+# ==========================================
+st.markdown("---")
+st.markdown("### 💰 Position Sizing Calculator (રિસ્ક કેલ્ક્યુલેટર)")
+
+col1, col2 = st.columns(2)
+with col1:
+    account_balance = st.number_input("ખાતાની રકમ ($)", min_value=100, value=5000, step=100)
+with col2:
+    risk_percent = st.number_input("જોખમ % (દરેક ટ્રેડમાં)", min_value=0.5, max_value=5.0, value=1.0, step=0.5)
+
+if gold_data and trend_dir:
+    if trend_dir == "BULL":
+        sl_distance = entry - sl_price
+    else:
+        sl_distance = sl_price - entry
+    
+    risk_amount = account_balance * (risk_percent / 100)
+    if sl_distance > 0:
+        # XAU/USD માટે 1 લોટ = 100 ઔંસ, 1 પોઈન્ટ = $1
+        # 0.01 લોટ = 1 ઔંસ, 1 ડોલર ભાવ ફેરફાર = $1
+        lot_size = risk_amount / (sl_distance * 100) # 100 ઔંસ પ્રતિ લોટ
+        st.markdown(
+            f"""
+            <div class="macro-box">
+                <div style="font-size: 16px; color: #FFD700; font-weight: bold;">સૂચિત લોટ સાઈઝ: {lot_size:.2f} લોટ</div>
+                <div style="font-size: 12px; color: #9CA3AF; margin-top: 4px;">જોખમ: ${risk_amount:.2f} | SL અંતર: ${sl_distance:.2f}</div>
+            </div>
+            """, unsafe_allow_html=True
+        )
+else:
+    st.info("લોટ સાઈઝ ગણવા માટે પહેલા સિગ્નલ આવવું જરૂરી છે.")
+
+# ==========================================
+# 📝 TRADE JOURNAL (ટ્રેડ ડાયરી)
+# ==========================================
+st.markdown("---")
+st.markdown("### 📝 Trade Journal (ટ્રેડ ડાયરી)")
+
+journal = load_journal()
+
+with st.form("add_trade"):
+    col1, col2, col3 = st.columns(3)
+    with col1:
+        trade_type = st.selectbox("ટ્રેડ પ્રકાર", ["BUY", "SELL"])
+    with col2:
+        trade_entry = st.number_input("Entry ભાવ", min_value=0.0, value=float(price) if gold_data else 0.0, step=0.01)
+    with col3:
+        trade_result = st.selectbox("પરિણામ", ["Win", "Loss", "BE"])
+    
+    col4, col5 = st.columns(2)
+    with col4:
+        trade_pnl = st.number_input("નફો/નુકસાન ($)", value=0.0, step=10.0)
+    with col5:
+        trade_notes = st.text_input("નોંધ (કારણ)")
+    
+    submit = st.form_submit_button("➕ ટ્રેડ ઉમેરો")
+    
+    if submit:
+        journal.append({
+            "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "type": trade_type,
+            "entry": trade_entry,
+            "result": trade_result,
+            "pnl": trade_pnl,
+            "notes": trade_notes
+        })
+        save_journal(journal)
+        st.success("ટ્રેડ ડાયરીમાં ઉમેરાયો!")
+
+if journal:
+    st.markdown("#### તાજેતરના ટ્રેડ")
+    df_journal = pd.DataFrame(journal[-10:])
+    st.dataframe(df_journal, use_container_width=True)
+    
+    total_pnl = sum([t["pnl"] for t in journal])
+    win_count = sum([1 for t in journal if t["result"] == "Win"])
+    st.markdown(
+        f"""
+        <div class="macro-box">
+            <div style="font-size: 14px; color: #FFD700;">કુલ નફો/નુકસાન: ${total_pnl:.2f}</div>
+            <div style="font-size: 12px; color: #9CA3AF;">કુલ ટ્રેડ: {len(journal)} | જીત: {win_count}</div>
+        </div>
+        """, unsafe_allow_html=True
+    )
+else:
+    st.info("હજી સુધી કોઈ ટ્રેડ નોંધાયો નથી.")
 
 if st.button("🔄 રિફ્રેશ કરો"):
     st.cache_data.clear()
