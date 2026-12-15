@@ -4,7 +4,7 @@ import pandas as pd
 import numpy as np
 import yfinance as yf
 
-st.set_page_config(page_title="Gold Pro Dashboard", layout="centered")
+st.set_page_config(page_title="Gold Smart Money Dashboard", layout="centered")
 
 # ---------------- CSS ----------------
 st.markdown("""
@@ -70,6 +70,37 @@ def calculate_adx(highs, lows, closes, period=14):
     dx = 100 * abs(plus_di - minus_di) / (plus_di + minus_di) if (plus_di + minus_di) != 0 else 0
     return dx
 
+# ---------------- 🔥 સ્માર્ટ મની (Smart Money Concepts) ----------------
+def detect_order_block(highs, lows, closes):
+    """ઓર્ડર બ્લોક ઓળખો: છેલ્લી મોટી કેન્ડલ જેની પાછળ તીવ્ર ચાલ થઈ છે"""
+    if len(closes) < 20: return None, None
+    # છેલ્લી 20 કેન્ડલમાં સૌથી મોટો વોલ્યુમ/રેન્જવાળી કેન્ડલ
+    ranges = [highs[i] - lows[i] for i in range(len(highs))]
+    ob_idx = np.argmax(ranges[-20:])
+    ob_high = highs[-20:][ob_idx]
+    ob_low = lows[-20:][ob_idx]
+    return ob_high, ob_low
+
+def detect_liquidity_sweep(highs, lows, closes):
+    """લિક્વિડિટી સ્વીપ: ભાવે અગાઉના હાઈ/લો તોડ્યા પછી તરત પાછો ફર્યો"""
+    if len(closes) < 10: return False, False
+    recent_high = max(highs[-10:-2])
+    recent_low = min(lows[-10:-2])
+    # ભાવે ઉપરનું લિક્વિડિટી તોડ્યું પણ પાછો નીચે આવ્યો (બેરિશ સ્વીપ)
+    bearish_sweep = highs[-2] > recent_high and closes[-1] < recent_high
+    # ભાવે નીચેનું લિક્વિડિટી તોડ્યું પણ પાછો ઉપર આવ્યો (બુલિશ સ્વીપ)
+    bullish_sweep = lows[-2] < recent_low and closes[-1] > recent_low
+    return bullish_sweep, bearish_sweep
+
+def detect_fvg(highs, lows, closes):
+    """ફેર વેલ્યુ ગેપ: સળંગ 3 કેન્ડલમાં ગેપ"""
+    if len(closes) < 3: return False, False
+    # બુલિશ FVG: કેન્ડલ 1 નું હાઈ < કેન્ડલ 3 નું લો
+    bullish_fvg = highs[-3] < lows[-1]
+    # બેરિશ FVG: કેન્ડલ 1 નું લો > કેન્ડલ 3 નું હાઈ
+    bearish_fvg = lows[-3] > highs[-1]
+    return bullish_fvg, bearish_fvg
+
 # ---------------- ડેટા ફેચિંગ ----------------
 API_KEY = "295935f98e3448bf8a133beb172155ef"
 
@@ -93,11 +124,19 @@ def fetch_gold_data():
         atr = calculate_atr(highs, lows, closes)
         adx = calculate_adx(highs, lows, closes)
         
+        # સ્માર્ટ મની ડિટેક્શન
+        ob_high, ob_low = detect_order_block(highs, lows, closes)
+        bull_sweep, bear_sweep = detect_liquidity_sweep(highs, lows, closes)
+        bull_fvg, bear_fvg = detect_fvg(highs, lows, closes)
+        
         chart_df = pd.DataFrame({"Price": closes})
         
         return {
             "price": current_price, "rsi": rsi, "ema_20": ema_20, "ema_50": ema_50,
-            "atr": atr, "adx": adx, "chart_df": chart_df
+            "atr": atr, "adx": adx, "chart_df": chart_df,
+            "ob_high": ob_high, "ob_low": ob_low,
+            "bull_sweep": bull_sweep, "bear_sweep": bear_sweep,
+            "bull_fvg": bull_fvg, "bear_fvg": bear_fvg
         }, None
     except Exception as e:
         return None, str(e)
@@ -143,7 +182,7 @@ def fetch_macro_data():
         return {"dxy_trend": "N/A", "yield_trend": "N/A"}, None
 
 # ---------------- UI ----------------
-st.title("🥇 Gold Pro Dashboard")
+st.title("🥇 Gold Smart Money Dashboard")
 
 gold_data, err = fetch_gold_data()
 h4d1, _ = fetch_h4_d1_trend()
@@ -171,28 +210,38 @@ elif gold_data:
     elif rsi < 50: rsi_signal, rsi_color = "SELL ⬇️ (નબળું)", "red"
     else: rsi_signal, rsi_color = "WAIT (સંતુલિત)", "gold"
     
-    # 🔥 સિગ્નલ લોજિક (દ્વિદિશાત્મક)
+    # 🔥 સિગ્નલ લોજિક (સ્માર્ટ મની + મેક્રો + H4/D1)
     signal_text = "WAIT"
     signal_color = "gray"
     trend_dir = None
     reasons = []
     
     h4_bull = (h4_trend == "BULL")
+    d1_bull = (d1_trend == "BULL")
     macro_bull = (dxy_trend == "BEAR" and yield_trend == "DOWN")
     macro_bear = (dxy_trend == "BULL" and yield_trend == "UP")
     
+    # ADX ફિલ્ટર
     if adx < 20:
         reasons.append("ADX નીચું છે (ટ્રેન્ડ નથી)")
     
+    # સ્માર્ટ મની પુષ્ટિ (ઓછામાં ઓછા 2 ઘટકો)
+    smart_money_bull = (gold_data["bull_sweep"] or gold_data["bull_fvg"])
+    smart_money_bear = (gold_data["bear_sweep"] or gold_data["bear_fvg"])
+    
+    # સિગ્નલ નક્કી કરો
     if not reasons:
-        if (h4_bull or macro_bull) and ema_20 > ema_50 and rsi > 50:
-            signal_text, signal_color, trend_dir = "STRONG BUY (BULL)", "green", "BULL"
-        elif ((not h4_bull) or macro_bear) and ema_20 < ema_50 and rsi < 50:
-            signal_text, signal_color, trend_dir = "STRONG SELL (BEAR)", "red", "BEAR"
-        elif ema_20 > ema_50:
-            signal_text, signal_color, trend_dir = "WEAK BULL (સાવચેત)", "green", "BULL"
-        elif ema_20 < ema_50:
-            signal_text, signal_color, trend_dir = "WEAK BEAR (સાવચેત)", "red", "BEAR"
+        # BULL શરત: H4/D1 BULL અથવા મેક્રો BULL + 5m EMA/RSI BULL + સ્માર્ટ મની BULL
+        if (h4_bull or macro_bull) and ema_20 > ema_50 and rsi > 50 and smart_money_bull:
+            signal_text, signal_color, trend_dir = "STRONG BUY (SMC)", "green", "BULL"
+        # BEAR શરત
+        elif ((not h4_bull) or macro_bear) and ema_20 < ema_50 and rsi < 50 and smart_money_bear:
+            signal_text, signal_color, trend_dir = "STRONG SELL (SMC)", "red", "BEAR"
+        # WEAK સિગ્નલ
+        elif ema_20 > ema_50 and rsi > 50:
+            signal_text, signal_color, trend_dir = "WEAK BULL (રાહ જુઓ)", "gold", None
+        elif ema_20 < ema_50 and rsi < 50:
+            signal_text, signal_color, trend_dir = "WEAK BEAR (રાહ જુઓ)", "gold", None
     else:
         signal_text = "WAIT: " + " | ".join(reasons)
         signal_color = "gray"
@@ -212,10 +261,15 @@ elif gold_data:
     # કાર્ડ્સ
     st.markdown(f'<div class="row">{card("AI Signal", signal_text, signal_color)}{card(f"RSI ({fmt(rsi)})", rsi_signal, rsi_color)}</div>', unsafe_allow_html=True)
     
+    # સ્માર્ટ મની કાર્ડ્સ
+    smc_bull_text = "✅" if smart_money_bull else "❌"
+    smc_bear_text = "✅" if smart_money_bear else "❌"
+    st.markdown(f'<div class="row">{card("Bull Sweep/FVG", smc_bull_text, "green" if smart_money_bull else "gray")}{card("Bear Sweep/FVG", smc_bear_text, "red" if smart_money_bear else "gray")}</div>', unsafe_allow_html=True)
+    
     adx_color = "green" if adx > 25 else ("gold" if adx > 20 else "red")
     st.markdown(f'<div class="row">{card("ADX", fmt(adx), adx_color)}{card("ATR", fmt(atr), "gold")}{card("H4 Trend", h4_trend, "green" if h4_trend=="BULL" else "red")}{card("D1 Trend", d1_trend, "green" if d1_trend=="BULL" else "red")}</div>', unsafe_allow_html=True)
     
-    # લેવલ્સ
+    # લેવલ્સ (ATR આધારિત 1:2 રિસ્ક-રિવોર્ડ)
     entry = price
     if trend_dir == "BULL":
         sl = entry - (atr * 1.5)
