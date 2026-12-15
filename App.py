@@ -216,19 +216,16 @@ elif gold_data:
     st.markdown(f'<div class="row">{card("ADX", fmt(adx), adx_color)}{card("ATR", fmt(atr), "gold")}{card("H4 Trend", h4_trend, "green" if h4_trend=="BULL" else "red")}{card("D1 Trend", d1_trend, "green" if d1_trend=="BULL" else "red")}</div>', unsafe_allow_html=True)
     
     # લેવલ્સ
-    sl_price, tp1_price, tp2_price = 0, 0, 0
     entry = price
     if trend_dir == "BULL":
         sl = entry - (atr * 1.5)
         tp1 = entry + (atr * 2.0)
         tp2 = entry + (atr * 3.0)
-        sl_price, tp1_price, tp2_price = sl, tp1, tp2
         st.markdown(f'<div class="row">{card("ENTRY", fmt(entry), "gold")}{card("SL", fmt(sl), "red")}{card("TP1", fmt(tp1), "green")}{card("TP2", fmt(tp2), "green")}</div>', unsafe_allow_html=True)
     elif trend_dir == "BEAR":
         sl = entry + (atr * 1.5)
         tp1 = entry - (atr * 2.0)
         tp2 = entry - (atr * 3.0)
-        sl_price, tp1_price, tp2_price = sl, tp1, tp2
         st.markdown(f'<div class="row">{card("ENTRY", fmt(entry), "gold")}{card("SL", fmt(sl), "red")}{card("TP1", fmt(tp1), "green")}{card("TP2", fmt(tp2), "green")}</div>', unsafe_allow_html=True)
     else:
         st.info("લેવલ્સ બતાવવામાં આવ્યા નથી કારણ કે સિગ્નલ WAIT છે.")
@@ -237,47 +234,6 @@ elif gold_data:
     
     st.metric("વર્તમાન ભાવ (XAU/USD)", fmt(price))
     st.line_chart(gold_data["chart_df"], height=250, color="#FFD700")
-
-# ==========================================
-# 💰 LOT SIZE / RISK CALCULATOR
-# ==========================================
-st.markdown("---")
-st.markdown("### 💰 Lot Size & Profit/Loss Calculator")
-
-col1, col2, col3 = st.columns(3)
-with col1:
-    account_balance = st.number_input("ખાતાની રકમ ($)", min_value=100.0, value=5000.0, step=100.0)
-with col2:
-    risk_percent = st.number_input("રિસ્ક %", min_value=0.1, max_value=10.0, value=1.0, step=0.1)
-with col3:
-    sl_points = st.number_input("SL અંતર (ડોલર/પોઈન્ટ)", min_value=0.5, value=float(round(atr * 1.5, 2)) if gold_data and atr > 0 else 5.0, step=0.5)
-
-# XAU/USD લોટ ગણતરી: 1 લોટ = 100 ઔંસ, 1 ડોલર = $100 પ્રતિ લોટ
-risk_amount = account_balance * (risk_percent / 100)
-lot_size = risk_amount / (sl_points * 100)
-
-# TP1 અને TP2 નું અંતર (ATR આધારિત 1:2 અને 1:3)
-tp1_distance = sl_points * (2.0 / 1.5)  # 1:2 ગુણોત્તર
-tp2_distance = sl_points * (3.0 / 1.5)  # 1:3 ગુણોત્તર
-
-profit_tp1 = lot_size * 100 * tp1_distance
-profit_tp2 = lot_size * 100 * tp2_distance
-loss_sl = risk_amount
-
-st.markdown(
-    f"""
-    <div class="macro-box">
-        <div style="font-size: 16px; color: #FFD700; font-weight: bold;">સૂચિત લોટ સાઈઝ: {lot_size:.2f} લોટ</div>
-        <div style="font-size: 13px; color: #10B981; margin-top: 6px;">
-            ✅ TP1 પર નફો: +${profit_tp1:.2f} (1:2) <br>
-            ✅ TP2 પર નફો: +${profit_tp2:.2f} (1:3)
-        </div>
-        <div style="font-size: 13px; color: #EF4444; margin-top: 6px;">
-            ❌ SL પર નુકસાન: -${loss_sl:.2f} ({risk_percent}%)
-        </div>
-    </div>
-    """, unsafe_allow_html=True
-)
 
 if st.button("🔄 રિફ્રેશ કરો"):
     st.cache_data.clear()
