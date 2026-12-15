@@ -3,9 +3,6 @@ import requests
 import pandas as pd
 import numpy as np
 import yfinance as yf
-from datetime import datetime
-import json
-import os
 
 st.set_page_config(page_title="Gold Pro Dashboard", layout="centered")
 
@@ -145,19 +142,6 @@ def fetch_macro_data():
     except Exception as e:
         return {"dxy_trend": "N/A", "yield_trend": "N/A"}, None
 
-# ---------------- Trade Journal (ડાયરી) ----------------
-JOURNAL_FILE = "trade_journal.json"
-
-def load_journal():
-    if os.path.exists(JOURNAL_FILE):
-        with open(JOURNAL_FILE, "r") as f:
-            return json.load(f)
-    return []
-
-def save_journal(journal):
-    with open(JOURNAL_FILE, "w") as f:
-        json.dump(journal, f)
-
 # ---------------- UI ----------------
 st.title("🥇 Gold Pro Dashboard")
 
@@ -233,15 +217,14 @@ elif gold_data:
     
     # લેવલ્સ
     sl_price, tp1_price, tp2_price = 0, 0, 0
+    entry = price
     if trend_dir == "BULL":
-        entry = price
         sl = entry - (atr * 1.5)
         tp1 = entry + (atr * 2.0)
         tp2 = entry + (atr * 3.0)
         sl_price, tp1_price, tp2_price = sl, tp1, tp2
         st.markdown(f'<div class="row">{card("ENTRY", fmt(entry), "gold")}{card("SL", fmt(sl), "red")}{card("TP1", fmt(tp1), "green")}{card("TP2", fmt(tp2), "green")}</div>', unsafe_allow_html=True)
     elif trend_dir == "BEAR":
-        entry = price
         sl = entry + (atr * 1.5)
         tp1 = entry - (atr * 2.0)
         tp2 = entry - (atr * 3.0)
@@ -256,93 +239,45 @@ elif gold_data:
     st.line_chart(gold_data["chart_df"], height=250, color="#FFD700")
 
 # ==========================================
-# 💰 RISK CALCULATOR (Position Sizing)
+# 💰 LOT SIZE / RISK CALCULATOR
 # ==========================================
 st.markdown("---")
-st.markdown("### 💰 Position Sizing Calculator (રિસ્ક કેલ્ક્યુલેટર)")
+st.markdown("### 💰 Lot Size & Profit/Loss Calculator")
 
-col1, col2 = st.columns(2)
+col1, col2, col3 = st.columns(3)
 with col1:
-    account_balance = st.number_input("ખાતાની રકમ ($)", min_value=100, value=5000, step=100)
+    account_balance = st.number_input("ખાતાની રકમ ($)", min_value=100.0, value=5000.0, step=100.0)
 with col2:
-    risk_percent = st.number_input("જોખમ % (દરેક ટ્રેડમાં)", min_value=0.5, max_value=5.0, value=1.0, step=0.5)
+    risk_percent = st.number_input("રિસ્ક %", min_value=0.1, max_value=10.0, value=1.0, step=0.1)
+with col3:
+    sl_points = st.number_input("SL અંતર (ડોલર/પોઈન્ટ)", min_value=0.5, value=float(round(atr * 1.5, 2)) if gold_data and atr > 0 else 5.0, step=0.5)
 
-if gold_data and trend_dir:
-    if trend_dir == "BULL":
-        sl_distance = entry - sl_price
-    else:
-        sl_distance = sl_price - entry
-    
-    risk_amount = account_balance * (risk_percent / 100)
-    if sl_distance > 0:
-        # XAU/USD માટે 1 લોટ = 100 ઔંસ, 1 પોઈન્ટ = $1
-        # 0.01 લોટ = 1 ઔંસ, 1 ડોલર ભાવ ફેરફાર = $1
-        lot_size = risk_amount / (sl_distance * 100) # 100 ઔંસ પ્રતિ લોટ
-        st.markdown(
-            f"""
-            <div class="macro-box">
-                <div style="font-size: 16px; color: #FFD700; font-weight: bold;">સૂચિત લોટ સાઈઝ: {lot_size:.2f} લોટ</div>
-                <div style="font-size: 12px; color: #9CA3AF; margin-top: 4px;">જોખમ: ${risk_amount:.2f} | SL અંતર: ${sl_distance:.2f}</div>
-            </div>
-            """, unsafe_allow_html=True
-        )
-else:
-    st.info("લોટ સાઈઝ ગણવા માટે પહેલા સિગ્નલ આવવું જરૂરી છે.")
+# XAU/USD લોટ ગણતરી: 1 લોટ = 100 ઔંસ, 1 ડોલર = $100 પ્રતિ લોટ
+risk_amount = account_balance * (risk_percent / 100)
+lot_size = risk_amount / (sl_points * 100)
 
-# ==========================================
-# 📝 TRADE JOURNAL (ટ્રેડ ડાયરી)
-# ==========================================
-st.markdown("---")
-st.markdown("### 📝 Trade Journal (ટ્રેડ ડાયરી)")
+# TP1 અને TP2 નું અંતર (ATR આધારિત 1:2 અને 1:3)
+tp1_distance = sl_points * (2.0 / 1.5)  # 1:2 ગુણોત્તર
+tp2_distance = sl_points * (3.0 / 1.5)  # 1:3 ગુણોત્તર
 
-journal = load_journal()
+profit_tp1 = lot_size * 100 * tp1_distance
+profit_tp2 = lot_size * 100 * tp2_distance
+loss_sl = risk_amount
 
-with st.form("add_trade"):
-    col1, col2, col3 = st.columns(3)
-    with col1:
-        trade_type = st.selectbox("ટ્રેડ પ્રકાર", ["BUY", "SELL"])
-    with col2:
-        trade_entry = st.number_input("Entry ભાવ", min_value=0.0, value=float(price) if gold_data else 0.0, step=0.01)
-    with col3:
-        trade_result = st.selectbox("પરિણામ", ["Win", "Loss", "BE"])
-    
-    col4, col5 = st.columns(2)
-    with col4:
-        trade_pnl = st.number_input("નફો/નુકસાન ($)", value=0.0, step=10.0)
-    with col5:
-        trade_notes = st.text_input("નોંધ (કારણ)")
-    
-    submit = st.form_submit_button("➕ ટ્રેડ ઉમેરો")
-    
-    if submit:
-        journal.append({
-            "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
-            "type": trade_type,
-            "entry": trade_entry,
-            "result": trade_result,
-            "pnl": trade_pnl,
-            "notes": trade_notes
-        })
-        save_journal(journal)
-        st.success("ટ્રેડ ડાયરીમાં ઉમેરાયો!")
-
-if journal:
-    st.markdown("#### તાજેતરના ટ્રેડ")
-    df_journal = pd.DataFrame(journal[-10:])
-    st.dataframe(df_journal, use_container_width=True)
-    
-    total_pnl = sum([t["pnl"] for t in journal])
-    win_count = sum([1 for t in journal if t["result"] == "Win"])
-    st.markdown(
-        f"""
-        <div class="macro-box">
-            <div style="font-size: 14px; color: #FFD700;">કુલ નફો/નુકસાન: ${total_pnl:.2f}</div>
-            <div style="font-size: 12px; color: #9CA3AF;">કુલ ટ્રેડ: {len(journal)} | જીત: {win_count}</div>
+st.markdown(
+    f"""
+    <div class="macro-box">
+        <div style="font-size: 16px; color: #FFD700; font-weight: bold;">સૂચિત લોટ સાઈઝ: {lot_size:.2f} લોટ</div>
+        <div style="font-size: 13px; color: #10B981; margin-top: 6px;">
+            ✅ TP1 પર નફો: +${profit_tp1:.2f} (1:2) <br>
+            ✅ TP2 પર નફો: +${profit_tp2:.2f} (1:3)
         </div>
-        """, unsafe_allow_html=True
-    )
-else:
-    st.info("હજી સુધી કોઈ ટ્રેડ નોંધાયો નથી.")
+        <div style="font-size: 13px; color: #EF4444; margin-top: 6px;">
+            ❌ SL પર નુકસાન: -${loss_sl:.2f} ({risk_percent}%)
+        </div>
+    </div>
+    """, unsafe_allow_html=True
+)
 
 if st.button("🔄 રિફ્રેશ કરો"):
     st.cache_data.clear()
