@@ -26,9 +26,11 @@ jobs:
         run: python signal_bot.py
       
       - name: Commit history
+        continue-on-error: true
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
+          git pull --rebase
           git add signal_history.json
           git diff --cached --quiet || git commit -m "Update signal history [skip ci]"
           git push
