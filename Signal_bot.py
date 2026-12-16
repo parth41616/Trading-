@@ -1,0 +1,299 @@
+import requests
+import pandas as pd
+import numpy as np
+import yfinance as yf
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone, timedelta
+import json
+import os
+
+# ---------------- 🔑 Telegram Config ----------------
+TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN", "YOUR_BOT_TOKEN_HERE")
+TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "YOUR_CHAT_ID_HERE")
+
+def send_telegram(message):
+    if TELEGRAM_TOKEN == "YOUR_BOT_TOKEN_HERE" or TELEGRAM_CHAT_ID == "YOUR_CHAT_ID_HERE":
+        print("⚠️ Telegram config missing")
+        return False
+    try:
+        url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
+        r = requests.post(url, json={
+            "chat_id": TELEGRAM_CHAT_ID,
+            "text": message,
+            "parse_mode": "HTML"
+        }, timeout=10)
+        return r.status_code == 200
+    except Exception as e:
+        print("Telegram error:", e)
+        return False
+
+# ---------------- Signal History ----------------
+HISTORY_FILE = "signal_history.json"
+
+def load_history():
+    if os.path.exists(HISTORY_FILE):
+        with open(HISTORY_FILE, "r") as f:
+            return json.load(f)
+    return []
+
+def save_history(history):
+    with open(HISTORY_FILE, "w") as f:
+        json.dump(history, f, indent=2)
+
+# ---------------- Indicators ----------------
+def calculate_ema(prices, period):
+    if len(prices) < period: return prices[-1]
+    m = 2 / (period + 1)
+    ema = sum(prices[:period]) / period
+    for p in prices[period:]:
+        ema = (p - ema) * m + ema
+    return ema
+
+def calculate_rsi(prices, period=14):
+    if len(prices) < period + 1: return 50
+    deltas = [prices[i] - prices[i-1] for i in range(1, len(prices))]
+    gains = [d for d in deltas if d > 0]
+    losses = [-d for d in deltas if d < 0]
+    ag = sum(gains[-period:]) / period if gains else 0
+    al = sum(losses[-period:]) / period if losses else 0
+    if al == 0: return 100
+    return 100 - (100 / (1 + ag / al))
+
+def calculate_atr(highs, lows, closes, period=14):
+    if len(closes) < period + 1: return 0
+    trs = [max(highs[i]-lows[i], abs(highs[i]-closes[i-1]), abs(lows[i]-closes[i-1])) for i in range(1, len(closes))]
+    return sum(trs[-period:]) / period
+
+def calculate_adx(highs, lows, closes, period=14):
+    if len(closes) < period * 2: return 0
+    pdm, mdm, trs = [], [], []
+    for i in range(1, len(closes)):
+        up = highs[i] - highs[i-1]
+        dn = lows[i-1] - lows[i]
+        pdm.append(up if (up > dn and up > 0) else 0)
+        mdm.append(dn if (dn > up and dn > 0) else 0)
+        trs.append(max(highs[i]-lows[i], abs(highs[i]-closes[i-1]), abs(lows[i]-closes[i-1])))
+    if sum(trs[-period:]) == 0: return 0
+    pdi = 100 * (sum(pdm[-period:]) / sum(trs[-period:]))
+    mdi = 100 * (sum(mdm[-period:]) / sum(trs[-period:]))
+    return 100 * abs(pdi - mdi) / (pdi + mdi) if (pdi + mdi) != 0 else 0
+
+def detect_sweep(highs, lows, closes):
+    if len(closes) < 10: return False, False
+    rh = max(highs[-10:-2]); rl = min(lows[-10:-2])
+    return (lows[-2] < rl and closes[-1] > rl), (highs[-2] > rh and closes[-1] < rh)
+
+def detect_fvg(highs, lows, closes):
+    if len(closes) < 3: return False, False
+    return (highs[-3] < lows[-1]), (lows[-3] > highs[-1])
+
+# ---------------- News & Session ----------------
+def check_news():
+    try:
+        url = "https://nfs.faireconomy.media/ff_calendar_thisweek.xml"
+        root = ET.fromstring(requests.get(url, timeout=10).content)
+        now = datetime.now(timezone.utc)
+        for ev in root.findall('event'):
+            c = ev.find('country'); im = ev.find('impact'); dt = ev.find('date')
+            if c is not None and im is not None and dt is not None:
+                if c.text == "USD" and im.text == "High" and dt.text:
+                    try:
+                        ed = datetime.strptime(dt.text, "%m-%d-%Y").replace(tzinfo=timezone.utc)
+                        if now - timedelta(hours=2) <= ed <= now + timedelta(hours=12):
+                            return True
+                    except: pass
+        return False
+    except: return False
+
+def get_session():
+    hour = datetime.now(timezone.utc).hour
+    if 8 <= hour < 16: return "🇬🇧 લંડન સેશન", "BEST", "green"
+    elif 13 <= hour < 21: return "🇺🇸 ન્યૂયોર્ક સેશન", "BEST", "green"
+    elif 0 <= hour < 8: return "🇯🇵 એશિયન સેશન", "LOW", "gold"
+    else: return "🌐 ઓફ-સેશન", "LOW", "gray"
+
+# ---------------- Data Fetching ----------------
+API_KEY = "295935f98e3448bf8a133beb172155ef"
+
+def fetch_gold_data():
+    url = f"https://api.twelvedata.com/time_series?symbol=XAU/USD&interval=5min&outputsize=100&apikey={API_KEY}"
+    try:
+        res = requests.get(url, timeout=10).json()
+        if "values" not in res:
+            print("API Error:", res.get("message", "Unknown"))
+            return None
+        values = res["values"][::-1]
+        closes = [float(x["close"]) for x in values]
+        highs = [float(x["high"]) for x in values]
+        lows = [float(x["low"]) for x in values]
+        volumes = [float(x.get("volume", 0)) if x.get("volume") else 0 for x in values]
+
+        price = closes[-1]
+        rsi = calculate_rsi(closes)
+        ema20 = calculate_ema(closes, 20)
+        ema50 = calculate_ema(closes, 50)
+        atr = calculate_atr(highs, lows, closes)
+        adx = calculate_adx(highs, lows, closes)
+
+        avg_vol = sum(volumes[-20:]) / 20 if sum(volumes[-20:]) > 0 else 0
+        cur_vol = volumes[-1] if volumes[-1] > 0 else avg_vol
+        vol_ok = (cur_vol >= avg_vol * 1.3) if avg_vol > 0 else True
+
+        bs, brs = detect_sweep(highs, lows, closes)
+        bf, brf = detect_fvg(highs, lows, closes)
+
+        return {
+            "price": price, "rsi": rsi, "ema20": ema20, "ema50": ema50,
+            "atr": atr, "adx": adx,
+            "bull_smc": bs or bf, "bear_smc": brs or brf,
+            "vol_ok": vol_ok
+        }
+    except Exception as e:
+        print("Fetch error:", e)
+        return None
+
+def fetch_h4_d1():
+    try:
+        h4 = yf.Ticker("GC=F").history(period="5d", interval="1h")
+        h4_trend = "BULL" if float(h4['Close'].ewm(span=20).mean().iloc[-1]) > float(h4['Close'].ewm(span=50).mean().iloc[-1]) else "BEAR" if not h4.empty else "N/A"
+        d1 = yf.Ticker("GC=F").history(period="1mo", interval="1d")
+        d1_trend = "BULL" if float(d1['Close'].ewm(span=20).mean().iloc[-1]) > float(d1['Close'].ewm(span=50).mean().iloc[-1]) else "BEAR" if not d1.empty else "N/A"
+        return {"h4": h4_trend, "d1": d1_trend}
+    except:
+        return {"h4": "N/A", "d1": "N/A"}
+
+def fetch_macro():
+    try:
+        dxy = yf.Ticker("DX-Y.NYB").history(period="5d", interval="1h")
+        dxy_t = "BULL" if float(dxy['Close'].iloc[-1]) > float(dxy['Close'].iloc[-5]) else "BEAR"
+        tnx = yf.Ticker("^TNX").history(period="5d", interval="1h")
+        yld_t = "UP" if float(tnx['Close'].iloc[-1]) > float(tnx['Close'].iloc[-5]) else "DOWN"
+        return {"dxy": dxy_t, "yield": yld_t}
+    except:
+        return {"dxy": "N/A", "yield": "N/A"}
+
+# ---------------- Main Logic ----------------
+def main():
+    gold = fetch_gold_data()
+    if not gold:
+        print("❌ No data")
+        return
+
+    h4d1 = fetch_h4_d1()
+    macro = fetch_macro()
+    has_news = check_news()
+    session_name, session_quality, _ = get_session()
+
+    price = gold["price"]; rsi = gold["rsi"]
+    ema20 = gold["ema20"]; ema50 = gold["ema50"]
+    atr = gold["atr"]; adx = gold["adx"]
+    vol_ok = gold["vol_ok"]
+    bull_smc = gold["bull_smc"]; bear_smc = gold["bear_smc"]
+    h4_t = h4d1["h4"]; d1_t = h4d1["d1"]
+    dxy_t = macro["dxy"]; yld_t = macro["yield"]
+
+    # સ્કોરિંગ
+    buy_score = 0
+    sell_score = 0
+
+    if ema20 > ema50: buy_score += 1
+    else: sell_score += 1
+
+    if rsi > 50: buy_score += 1
+    elif rsi < 50: sell_score += 1
+
+    if h4_t == "BULL": buy_score += 1
+    elif h4_t == "BEAR": sell_score += 1
+
+    if d1_t == "BULL": buy_score += 1
+    elif d1_t == "BEAR": sell_score += 1
+
+    if dxy_t == "BEAR" and yld_t == "DOWN": buy_score += 1
+    elif dxy_t == "BULL" and yld_t == "UP": sell_score += 1
+
+    if bull_smc: buy_score += 1
+    if bear_smc: sell_score += 1
+
+    if adx > 20:
+        buy_score += 1; sell_score += 1
+
+    if vol_ok:
+        buy_score += 1; sell_score += 1
+
+    if session_quality == "BEST":
+        buy_score += 1; sell_score += 1
+
+    news_block = has_news
+    session_block = session_quality == "LOW"
+
+    signal_text = "WAIT"
+    trend_dir = None
+
+    if news_block:
+        print("⏸️ High impact news - waiting")
+        return
+    elif session_block:
+        print("⏸️ Low volatility session - waiting")
+        return
+
+    if buy_score >= 5 and buy_score > sell_score:
+        signal_text = "STRONG BUY"
+        trend_dir = "BULL"
+    elif sell_score >= 5 and sell_score > buy_score:
+        signal_text = "STRONG SELL"
+        trend_dir = "BEAR"
+
+    if not trend_dir:
+        print(f"⏸️ No signal (BUY {buy_score} | SELL {sell_score})")
+        return
+
+    # ડુપ્લિકેટ ચેક
+    history = load_history()
+    now = datetime.now()
+    for h in history[-5:]:
+        try:
+            t = datetime.strptime(h["time"], "%Y-%m-%d %H:%M:%S")
+            if (now - t).total_seconds() < 300 and h["type"] == trend_dir:
+                print("⏸️ Duplicate signal skipped")
+                return
+        except:
+            continue
+
+    # લેવલ્સ
+    if trend_dir == "BULL":
+        sl = price - (atr * 1.5)
+        tp1 = price + (atr * 2.0)
+        tp2 = price + (atr * 3.0)
+    else:
+        sl = price + (atr * 1.5)
+        tp1 = price - (atr * 2.0)
+        tp2 = price - (atr * 3.0)
+
+    # History માં સેવ કરો
+    history.append({
+        "time": now.strftime("%Y-%m-%d %H:%M:%S"),
+        "type": trend_dir,
+        "entry": price, "sl": sl, "tp1": tp1, "tp2": tp2,
+        "atr": atr, "result": "OPEN"
+    })
+    save_history(history)
+
+    # Telegram પર મોકલો
+    msg = (
+        f"<b>🥇 GOLD {trend_dir} SIGNAL</b>\n\n"
+        f"📊 Type: <b>{signal_text}</b>\n"
+        f"💰 Entry: <b>{price:.2f}</b>\n"
+        f"🛑 SL: <b>{sl:.2f}</b>\n"
+        f"🎯 TP1: <b>{tp1:.2f}</b>\n"
+        f"🎯 TP2: <b>{tp2:.2f}</b>\n\n"
+        f"📈 Score: BUY {buy_score} | SELL {sell_score}\n"
+        f"🌍 Session: {session_name}\n"
+        f"⏰ Time: {now.strftime('%H:%M:%S')}"
+    )
+    if send_telegram(msg):
+        print("✅ Signal sent to Telegram")
+    else:
+        print("❌ Telegram send failed")
+
+if __name__ == "__main__":
+    main()
