@@ -246,53 +246,42 @@ elif gold:
     buy_score = 0
     sell_score = 0
 
-    # 1. EMA ક્રોસ
     if ema20 > ema50: buy_score += 1
     else: sell_score += 1
 
-    # 2. RSI
     if rsi > 50: buy_score += 1
     elif rsi < 50: sell_score += 1
 
-    # 3. H4 ટ્રેન્ડ
     if h4_t == "BULL": buy_score += 1
     elif h4_t == "BEAR": sell_score += 1
 
-    # 4. D1 ટ્રેન્ડ
     if d1_t == "BULL": buy_score += 1
     elif d1_t == "BEAR": sell_score += 1
 
-    # 5. મેક્રો
     if dxy_t == "BEAR" and yld_t == "DOWN": buy_score += 1
     elif dxy_t == "BULL" and yld_t == "UP": sell_score += 1
 
-    # 6. સ્માર્ટ મની
     if bull_smc: buy_score += 1
     if bear_smc: sell_score += 1
 
-    # 7. ADX
     if adx > 20:
         buy_score += 1
         sell_score += 1
 
-    # 8. વોલ્યુમ
     if vol_ok:
         buy_score += 1
         sell_score += 1
 
-    # 9. સેશન
     if session_quality == "BEST":
         buy_score += 1
         sell_score += 1
 
-    # ફિલ્ટર: ન્યૂઝ અને લો-સેશન
     news_block = has_news
     session_block = session_quality == "LOW"
 
     signal_text = "WAIT"
     signal_color = "gray"
     trend_dir = None
-    score_show = 0
 
     if news_block:
         signal_text = "WAIT (મોટા ન્યૂઝ)"
@@ -301,39 +290,26 @@ elif gold:
         signal_text = "WAIT (લો સેશન)"
         signal_color = "gray"
     else:
-        # સ્કોરિંગ નિર્ણય
-        max_score = max(buy_score, sell_score)
-        score_show = max_score
-
-        if buy_score >= 6 and buy_score > sell_score:
+        # 🔥 સ્કોર 5 કર્યો
+        if buy_score >= 5 and buy_score > sell_score:
             signal_text, signal_color, trend_dir = "STRONG BUY", "green", "BULL"
             sl_val = price - (atr * 1.5); tp1_val = price + (atr * 2.0); tp2_val = price + (atr * 3.0)
-        elif sell_score >= 6 and sell_score > buy_score:
-            signal_text, signal_color, trend_dir = "STRONG SELL", "red", "BEAR"
-            sl_val = price + (atr * 1.5); tp1_val = price - (atr * 2.0); tp2_val = price - (atr * 3.0)
-        elif buy_score >= 5 and buy_score > sell_score:
-            signal_text, signal_color, trend_dir = "BUY (વધુ ભરોસાપાત્ર)", "green", "BULL"
-            sl_val = price - (atr * 1.5); tp1_val = price + (atr * 2.0); tp2_val = price + (atr * 3.0)
         elif sell_score >= 5 and sell_score > buy_score:
-            signal_text, signal_color, trend_dir = "SELL (વધુ ભરોસાપાત્ર)", "red", "BEAR"
+            signal_text, signal_color, trend_dir = "STRONG SELL", "red", "BEAR"
             sl_val = price + (atr * 1.5); tp1_val = price - (atr * 2.0); tp2_val = price - (atr * 3.0)
         else:
             signal_text = "WAIT (સ્કોર ઓછો)"
             signal_color = "gold"
 
-    # Signal સેવ કરો
-    if trend_dir and ("BUY" in signal_text or "SELL" in signal_text):
+    if trend_dir:
         record_signal("BUY" if trend_dir == "BULL" else "SELL", price, sl_val, tp1_val, tp2_val, atr)
 
     update_results(price)
     history = load_history()
 
-    # UI દેખાડો
     st.markdown(f'<div class="session-box">🌍 સેશન: {session_name} ({session_quality})</div>', unsafe_allow_html=True)
-
     st.markdown(f'<div class="row">{card("AI Signal", signal_text, signal_color)}{card(f"RSI ({fmt(rsi)})", rsi_sig, rsi_col)}</div>', unsafe_allow_html=True)
-
-    st.markdown(f'<div class="score-box"><div class="label">કુલ સ્કોર</div><div style="font-size: 24px; color: #FFD700;">BUY: {buy_score} | SELL: {sell_score}</div><div style="font-size: 12px; color: #9CA3AF;">6+ સ્કોર = સિગ્નલ</div></div>', unsafe_allow_html=True)
+    st.markdown(f'<div class="score-box"><div class="label">કુલ સ્કોર</div><div style="font-size: 24px; color: #FFD700;">BUY: {buy_score} | SELL: {sell_score}</div><div style="font-size: 12px; color: #9CA3AF;">5+ સ્કોર = સિગ્નલ</div></div>', unsafe_allow_html=True)
 
     st.markdown(f'<div class="row">{card("ADX", fmt(adx), "green" if adx>25 else "gold")}{card("ATR", fmt(atr), "gold")}{card("H4", h4_t, "green" if h4_t=="BULL" else "red")}{card("D1", d1_t, "green" if d1_t=="BULL" else "red")}</div>', unsafe_allow_html=True)
     st.markdown(f'<div class="row">{card("DXY", dxy_t, "red" if dxy_t=="BULL" else "green")}{card("Yield", yld_t, "red" if yld_t=="UP" else "green")}{card("Volume", "✅" if vol_ok else "❌", "green" if vol_ok else "red")}{card("SMC", "✅" if (bull_smc or bear_smc) else "❌", "green" if (bull_smc or bear_smc) else "gray")}</div>', unsafe_allow_html=True)
