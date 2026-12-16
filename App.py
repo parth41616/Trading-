@@ -5,6 +5,8 @@ import numpy as np
 import yfinance as yf
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone, timedelta
+import json
+import os
 
 st.set_page_config(page_title="Gold Pro Dashboard", layout="centered")
 
@@ -19,6 +21,7 @@ st.markdown("""
 .macro-box { background-color: #1f2937; padding: 10px; border-radius: 8px; text-align: center; margin-top: 10px; border: 1px solid #374151; }
 .session-box { background-color: #1e3a5f; border: 1px solid #3b82f6; padding: 12px; border-radius: 8px; text-align: center; margin: 10px 0; color: #93c5fd; font-weight: bold; }
 .row { display: flex; justify-content: space-between; gap: 10px; margin-top: 10px; }
+.stat-box { background-color: #111827; padding: 10px; border-radius: 8px; text-align: center; border: 1px solid #374151; margin-top: 5px; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -28,6 +31,67 @@ def card(label, value, color):
 def fmt(v):
     try: return f"{float(v):.2f}"
     except: return "--"
+
+# ---------------- Signal History (Persistence) ----------------
+HISTORY_FILE = "signal_history.json"
+
+def load_history():
+    if os.path.exists(HISTORY_FILE):
+        with open(HISTORY_FILE, "r") as f:
+            return json.load(f)
+    return []
+
+def save_history(history):
+    with open(HISTORY_FILE, "w") as f:
+        json.dump(history, f, indent=2)
+
+def record_signal(signal_type, entry, sl, tp1, tp2, price, atr):
+    """નવો સિગ્નલ સેવ કરો (જો પહેલેથી આ જ સિગ્નલ હોય તો નહીં)"""
+    history = load_history()
+    # છેલ્લા 5 મિનિટમાં આ જ પ્રકારનું સિગ્નલ હોય તો ડુપ્લિકેટ ના સેવ કરો
+    now = datetime.now()
+    for h in history[-5:]:
+        try:
+            t = datetime.strptime(h["time"], "%Y-%m-%d %H:%M:%S")
+            if (now - t).total_seconds() < 300 and h["type"] == signal_type:
+                return
+        except:
+            continue
+    history.append({
+        "time": now.strftime("%Y-%m-%d %H:%M:%S"),
+        "type": signal_type,  # BUY or SELL
+        "entry": entry,
+        "sl": sl,
+        "tp1": tp1,
+        "tp2": tp2,
+        "price_at_signal": price,
+        "atr": atr,
+        "result": "OPEN"  # OPEN, WIN, LOSS
+    })
+    save_history(history)
+
+def update_results(current_price):
+    """ખુલ્લા સિગ્નલોને વર્તમાન ભાવ સાથે ચેક કરો અને WIN/LOSS નક્કી કરો"""
+    history = load_history()
+    updated = False
+    for h in history:
+        if h["result"] == "OPEN":
+            if h["type"] == "BUY":
+                if current_price >= h["tp1"]:
+                    h["result"] = "WIN"
+                    updated = True
+                elif current_price <= h["sl"]:
+                    h["result"] = "LOSS"
+                    updated = True
+            elif h["type"] == "SELL":
+                if current_price <= h["tp1"]:
+                    h["result"] = "WIN"
+                    updated = True
+                elif current_price >= h["sl"]:
+                    h["result"] = "LOSS"
+                    updated = True
+    if updated:
+        save_history(history)
 
 # ---------------- ઇન્ડિકેટર ફંક્શન્સ ----------------
 def calculate_ema(prices, period):
@@ -96,10 +160,9 @@ def detect_fvg(highs, lows, closes):
     bearish_fvg = lows[-3] > highs[-1]
     return bullish_fvg, bearish_fvg
 
-# ---------------- 🔥 1. Economic News Filter (એપમાં દેખાડવાનું નહીં) ----------------
-@st.cache_data(ttl=1800) # 30 મિનિટ કેશ
+# ---------------- 🔥 1. Economic News Filter (AI માટે જ) ----------------
+@st.cache_data(ttl=1800)
 def check_high_impact_news():
-    """આજે કે આવતી 12 કલાકમાં High Impact USD ન્યૂઝ છે? (એપમાં દેખાડવાનું નહીં)"""
     try:
         url = "https://nfs.faireconomy.media/ff_calendar_thisweek.xml"
         res = requests.get(url, timeout=10)
@@ -118,7 +181,6 @@ def check_high_impact_news():
             if country == "USD" and impact == "High":
                 try:
                     event_date = datetime.strptime(date_str, "%m-%d-%Y").replace(tzinfo=timezone.utc)
-                    # જો ન્યૂઝ આજે કે આવતી 12 કલાકમાં હોય
                     if now - timedelta(hours=2) <= event_date <= now + timedelta(hours=12):
                         return True
                 except:
@@ -129,20 +191,14 @@ def check_high_impact_news():
 
 # ---------------- 🔥 2. Session Filter ----------------
 def get_active_session():
-    """વર્તમાન સેશન અને દેશ પાછો આપો"""
     now_utc = datetime.now(timezone.utc)
     hour = now_utc.hour
-    
-    # લંડન સેશન: 08:00 - 16:30 UTC
     if 8 <= hour < 16:
         return "🇬🇧 લંડન સેશન", "BEST", "green"
-    # ન્યૂયોર્ક સેશન: 13:00 - 21:00 UTC (overlap 13-16)
     elif 13 <= hour < 21:
         return "🇺🇸 ન્યૂયોર્ક સેશન", "BEST", "green"
-    # એશિયન સેશન: 00:00 - 08:00 UTC
     elif 0 <= hour < 8:
         return "🇯🇵 એશિયન સેશન", "LOW VOLATILITY", "gold"
-    # સિડની/સ્પેશિયલ
     else:
         return "🌐 ઓફ-સેશન", "LOW VOLATILITY", "gray"
 
@@ -170,12 +226,10 @@ def fetch_gold_data():
         atr = calculate_atr(highs, lows, closes)
         adx = calculate_adx(highs, lows, closes)
         
-        # 🔥 3. Volume Confirmation
         avg_volume = sum(volumes[-20:]) / 20 if sum(volumes[-20:]) > 0 else 0
         current_volume = volumes[-1] if volumes[-1] > 0 else avg_volume
         volume_confirmed = (current_volume >= avg_volume * 1.5) if avg_volume > 0 else True
         
-        # સ્માર્ટ મની
         ob_high, ob_low = detect_order_block(highs, lows, closes)
         bull_sweep, bear_sweep = detect_liquidity_sweep(highs, lows, closes)
         bull_fvg, bear_fvg = detect_fvg(highs, lows, closes)
@@ -188,9 +242,7 @@ def fetch_gold_data():
             "ob_high": ob_high, "ob_low": ob_low,
             "bull_sweep": bull_sweep, "bear_sweep": bear_sweep,
             "bull_fvg": bull_fvg, "bear_fvg": bear_fvg,
-            "volume_confirmed": volume_confirmed,
-            "current_volume": current_volume,
-            "avg_volume": avg_volume
+            "volume_confirmed": volume_confirmed
         }, None
     except Exception as e:
         return None, str(e)
@@ -215,7 +267,7 @@ def fetch_h4_d1_trend():
             d1_trend = "N/A"
 
         return {"h4_trend": h4_trend, "d1_trend": d1_trend}, None
-    except Exception as e:
+    except:
         return {"h4_trend": "N/A", "d1_trend": "N/A"}, None
 
 @st.cache_data(ttl=300)
@@ -232,7 +284,7 @@ def fetch_macro_data():
         yield_trend = "UP" if yield_now > yield_prev else "DOWN"
 
         return {"dxy_trend": dxy_trend, "yield_trend": yield_trend}, None
-    except Exception as e:
+    except:
         return {"dxy_trend": "N/A", "yield_trend": "N/A"}, None
 
 # ---------------- UI ----------------
@@ -260,14 +312,13 @@ elif gold_data:
     dxy_trend = macro["dxy_trend"]
     yield_trend = macro["yield_trend"]
     
-    # 🔥 RSI સિગ્નલ
+    # RSI સિગ્નલ
     if rsi > 70: rsi_signal, rsi_color = "SELL ⬇️ (ઓવરબોટ)", "red"
     elif rsi < 30: rsi_signal, rsi_color = "BUY ⬆️ (ઓવરસોલ્ડ)", "green"
     elif rsi > 50: rsi_signal, rsi_color = "BUY ⬆️ (મજબૂત)", "green"
     elif rsi < 50: rsi_signal, rsi_color = "SELL ⬇️ (નબળું)", "red"
     else: rsi_signal, rsi_color = "WAIT (સંતુલિત)", "gold"
     
-    # 🔥 સિગ્નલ લોજિક (બધા ફિલ્ટર સાથે)
     signal_text = "WAIT"
     signal_color = "gray"
     trend_dir = None
@@ -279,7 +330,6 @@ elif gold_data:
     smart_money_bull = (gold_data["bull_sweep"] or gold_data["bull_fvg"])
     smart_money_bear = (gold_data["bear_sweep"] or gold_data["bear_fvg"])
     
-    # ફિલ્ટર ચેક
     if adx < 20:
         reasons.append("ADX નીચું (ટ્રેન્ડ નથી)")
     if high_impact_news:
@@ -289,25 +339,29 @@ elif gold_data:
     if not volume_confirmed:
         reasons.append("વોલ્યુમ પુષ્ટિ નથી")
     
-    # સિગ્નલ નક્કી કરો
     if not reasons:
         if (h4_bull or macro_bull) and ema_20 > ema_50 and rsi > 50 and smart_money_bull:
             signal_text, signal_color, trend_dir = "STRONG BUY (SMC)", "green", "BULL"
+            sl_val = price - (atr * 1.5); tp1_val = price + (atr * 2.0); tp2_val = price + (atr * 3.0)
         elif ((not h4_bull) or macro_bear) and ema_20 < ema_50 and rsi < 50 and smart_money_bear:
             signal_text, signal_color, trend_dir = "STRONG SELL (SMC)", "red", "BEAR"
+            sl_val = price + (atr * 1.5); tp1_val = price - (atr * 2.0); tp2_val = price - (atr * 3.0)
         elif ema_20 > ema_50 and rsi > 50:
             signal_text, signal_color, trend_dir = "WEAK BULL (રાહ જુઓ)", "gold", None
         elif ema_20 < ema_50 and rsi < 50:
             signal_text, signal_color, trend_dir = "WEAK BEAR (રાહ જુઓ)", "gold", None
-    else:
-        signal_text = "WAIT"
-        signal_color = "gray"
-        trend_dir = None
 
-    # Session બતાવો (તમારી શરત 2 મુજબ)
+    # 🔥 જો STRONG સિગ્નલ આવે તો history માં સેવ કરો
+    if trend_dir in ["BULL", "BEAR"] and "STRONG" in signal_text:
+        record_signal(signal_text.split()[1], price, sl_val, tp1_val, tp2_val, price, atr)
+    
+    # ખુલ્લા સિગ્નલોના પરિણામ અપડેટ કરો
+    update_results(price)
+    history = load_history()
+    
+    # Session બતાવો
     st.markdown(f'<div class="session-box">🌍 હાલનું સેશન: {session_name} ({session_quality})</div>', unsafe_allow_html=True)
     
-    # ⚠️ ચેતવણી
     if rsi > 70:
         st.markdown('<div class="warning-box">⚠️ OVERBOUGHT: ટૂંક સમયમાં BEAR શરૂ થઈ શકે છે.</div>', unsafe_allow_html=True)
     elif rsi < 30:
@@ -318,7 +372,6 @@ elif gold_data:
     elif macro_bull:
         st.markdown('<div class="macro-box">✅ મેક્રો સોનાની તરફેણમાં: ડોલર નબળો + યીલ્ડ DOWN.</div>', unsafe_allow_html=True)
     
-    # કાર્ડ્સ
     st.markdown(f'<div class="row">{card("AI Signal", signal_text, signal_color)}{card(f"RSI ({fmt(rsi)})", rsi_signal, rsi_color)}</div>', unsafe_allow_html=True)
     
     smc_bull_text = "✅" if smart_money_bull else "❌"
@@ -328,18 +381,10 @@ elif gold_data:
     adx_color = "green" if adx > 25 else ("gold" if adx > 20 else "red")
     st.markdown(f'<div class="row">{card("ADX", fmt(adx), adx_color)}{card("ATR", fmt(atr), "gold")}{card("Volume OK", "✅" if volume_confirmed else "❌", "green" if volume_confirmed else "red")}{card("H4 Trend", h4_trend, "green" if h4_trend=="BULL" else "red")}</div>', unsafe_allow_html=True)
     
-    # લેવલ્સ
-    entry = price
     if trend_dir == "BULL":
-        sl = entry - (atr * 1.5)
-        tp1 = entry + (atr * 2.0)
-        tp2 = entry + (atr * 3.0)
-        st.markdown(f'<div class="row">{card("ENTRY", fmt(entry), "gold")}{card("SL", fmt(sl), "red")}{card("TP1", fmt(tp1), "green")}{card("TP2", fmt(tp2), "green")}</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="row">{card("ENTRY", fmt(price), "gold")}{card("SL", fmt(sl_val), "red")}{card("TP1", fmt(tp1_val), "green")}{card("TP2", fmt(tp2_val), "green")}</div>', unsafe_allow_html=True)
     elif trend_dir == "BEAR":
-        sl = entry + (atr * 1.5)
-        tp1 = entry - (atr * 2.0)
-        tp2 = entry - (atr * 3.0)
-        st.markdown(f'<div class="row">{card("ENTRY", fmt(entry), "gold")}{card("SL", fmt(sl), "red")}{card("TP1", fmt(tp1), "green")}{card("TP2", fmt(tp2), "green")}</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="row">{card("ENTRY", fmt(price), "gold")}{card("SL", fmt(sl_val), "red")}{card("TP1", fmt(tp1_val), "green")}{card("TP2", fmt(tp2_val), "green")}</div>', unsafe_allow_html=True)
     else:
         st.info("લેવલ્સ બતાવવામાં આવ્યા નથી કારણ કે સિગ્નલ WAIT છે.")
     
@@ -347,6 +392,39 @@ elif gold_data:
     
     st.metric("વર્તમાન ભાવ (XAU/USD)", fmt(price))
     st.line_chart(gold_data["chart_df"], height=250, color="#FFD700")
+
+# ==========================================
+# 📊 SIGNAL HISTORY STATS (જમણી બાજુ/નીચે)
+# ==========================================
+st.markdown("---")
+st.markdown("### 📊 Signal History & Win Rate")
+
+if history:
+    total = len(history)
+    wins = sum(1 for h in history if h["result"] == "WIN")
+    losses = sum(1 for h in history if h["result"] == "LOSS")
+    open_trades = sum(1 for h in history if h["result"] == "OPEN")
+    win_rate = (wins / (wins + losses) * 100) if (wins + losses) > 0 else 0
+    
+    col1, col2, col3, col4 = st.columns(4)
+    with col1:
+        st.markdown(f'<div class="stat-box"><div class="label">કુલ સિગ્નલ</div><div class="value gold">{total}</div></div>', unsafe_allow_html=True)
+    with col2:
+        st.markdown(f'<div class="stat-box"><div class="label">જીત (WIN)</div><div class="value green">{wins}</div></div>', unsafe_allow_html=True)
+    with col3:
+        st.markdown(f'<div class="stat-box"><div class="label">નુકસાન (LOSS)</div><div class="value red">{losses}</div></div>', unsafe_allow_html=True)
+    with col4:
+        st.markdown(f'<div class="stat-box"><div class="label">વિન રેટ</div><div class="value gold">{win_rate:.1f}%</div></div>', unsafe_allow_html=True)
+    
+    st.markdown(f'<div class="stat-box">📌 ખુલ્લા ટ્રેડ: {open_trades}</div>', unsafe_allow_html=True)
+    
+    st.markdown("#### તાજેતરના સિગ્નલ")
+    df_history = pd.DataFrame(history[-10:]) # છેલ્લા 10
+    df_history = df_history[["time", "type", "entry", "sl", "tp1", "tp2", "result"]]
+    df_history.columns = ["સમય", "પ્રકાર", "Entry", "SL", "TP1", "TP2", "પરિણામ"]
+    st.dataframe(df_history, use_container_width=True)
+else:
+    st.info("હજી સુધી કોઈ સિગ્નલ સેવ થયું નથી.")
 
 if st.button("🔄 રિફ્રેશ કરો"):
     st.cache_data.clear()
