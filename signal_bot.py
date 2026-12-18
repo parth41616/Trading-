@@ -12,7 +12,7 @@ TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN", "YOUR_BOT_TOKEN_HERE")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "YOUR_CHAT_ID_HERE")
 
 def send_telegram(message):
-    if TELEGRAM_TOKEN == "YOUR_BOT_TOKEN_HERE" or TELEGRAM_CHAT_ID == "YOUR_CHAT_ID_HERE":
+    if TELEGRAM_TOKEN == "YOUR_BOT_TOKEN_HERE":
         print("⚠️ Telegram config missing")
         return False
     try:
@@ -55,10 +55,6 @@ def calculate_rsi(prices, period=14):
     if al == 0: return 100
     return 100 - (100 / (1 + ag / al))
 
-def calculate_rsi2(prices):
-    if len(prices) < 3: return 50
-    return calculate_rsi(prices, 2)
-
 def calculate_atr(highs, lows, closes, period=14):
     if len(closes) < period + 1: return 0
     trs = [max(highs[i]-lows[i], abs(highs[i]-closes[i-1]), abs(lows[i]-closes[i-1])) for i in range(1, len(closes))]
@@ -78,7 +74,7 @@ def calculate_adx(highs, lows, closes, period=14):
     mdi = 100 * (sum(mdm[-period:]) / sum(trs[-period:]))
     return 100 * abs(pdi - mdi) / (pdi + mdi) if (pdi + mdi) != 0 else 0
 
-# ---------------- SMC (Institutional) ----------------
+# ---------------- SMC Functions ----------------
 def detect_liquidity_sweep(highs, lows, closes):
     if len(closes) < 10: return False, False
     rh = max(highs[-10:-2]); rl = min(lows[-10:-2])
@@ -139,10 +135,8 @@ def fetch_gold_data():
 
         price = closes[-1]
         rsi = calculate_rsi(closes)
-        rsi2 = calculate_rsi2(closes)
         ema20 = calculate_ema(closes, 20)
         ema50 = calculate_ema(closes, 50)
-        ema100 = calculate_ema(closes, 100)
         atr = calculate_atr(highs, lows, closes)
         adx = calculate_adx(highs, lows, closes)
 
@@ -155,8 +149,7 @@ def fetch_gold_data():
         bull_fvg, bear_fvg = detect_fvg(highs, lows, closes)
 
         return {
-            "price": price, "rsi": rsi, "rsi2": rsi2,
-            "ema20": ema20, "ema50": ema50, "ema100": ema100,
+            "price": price, "rsi": rsi, "ema20": ema20, "ema50": ema50,
             "atr": atr, "adx": adx,
             "bull_smc": bull_sweep or bull_disp or bull_fvg,
             "bear_smc": bear_sweep or bear_disp or bear_fvg,
@@ -184,7 +177,7 @@ def fetch_macro():
         return {"dxy": dxy_t, "yield": yld_t}
     except: return {"dxy": "N/A", "yield": "N/A"}
 
-# ---------------- Main Strategy ----------------
+# ---------------- Strategy Logic ----------------
 def main():
     gold = fetch_gold_data()
     if not gold:
@@ -195,13 +188,14 @@ def main():
     has_news = check_news()
     kz_name, kz_status = get_killzone()
 
-    price = gold["price"]; rsi = gold["rsi"]; rsi2 = gold["rsi2"]
-    ema20 = gold["ema20"]; ema50 = gold["ema50"]; ema100 = gold["ema100"]
+    price = gold["price"]; rsi = gold["rsi"]
+    ema20 = gold["ema20"]; ema50 = gold["ema50"]
     atr = gold["atr"]; adx = gold["adx"]; vol_ok = gold["vol_ok"]
     bull_smc = gold["bull_smc"]; bear_smc = gold["bear_smc"]
     h4_t = h4d1["h4"]; d1_t = h4d1["d1"]
     dxy_t = macro["dxy"]; yld_t = macro["yield"]
 
+    # 🔥 ફિલ્ટર્સ
     if kz_status != "KILLZONE":
         print(f"⏸️ {kz_name} - કિલ ઝોન નથી"); return
     if has_news:
@@ -209,6 +203,7 @@ def main():
     if atr < 2.0:
         print("⏸️ ATR ખૂબ નાનું"); return
 
+    # ટ્રેન્ડ કન્ફર્મેશન
     if h4_t == "BULL" and d1_t == "BULL":
         trend_bias = "BULL"
     elif h4_t == "BEAR" and d1_t == "BEAR":
@@ -216,39 +211,49 @@ def main():
     else:
         print(f"⏸️ H4 ({h4_t}) D1 ({d1_t}) વિરોધાભાસ"); return
 
+    # 🔥 સ્કોરિંગ (ત્રણેય ટ્રેડર્સની રીત)
     buy_score = 0; sell_score = 0
+
+    # 1. એડ્રિયન: ધીરજ + EMA ટ્રેન્ડ
     if ema20 > ema50: buy_score += 1
     else: sell_score += 1
-    if rsi > 50: buy_score += 1
-    elif rsi < 50: sell_score += 1
+
+    # 2. અમજાદ: મોમેન્ટમ RSI
+    if rsi > 55: buy_score += 1
+    elif rsi < 45: sell_score += 1
+
+    # 3. બુઇ: મલ્ટી-સ્ટ્રેટેજી + H4/D1
     if h4_t == "BULL": buy_score += 1
     elif h4_t == "BEAR": sell_score += 1
     if d1_t == "BULL": buy_score += 1
     elif d1_t == "BEAR": sell_score += 1
+
+    # 4. મેક્રો
     if dxy_t == "BEAR" and yld_t == "DOWN": buy_score += 1
     elif dxy_t == "BULL" and yld_t == "UP": sell_score += 1
+
+    # 5. SMC (સંસ્થાગત)
     if bull_smc: buy_score += 2
     if bear_smc: sell_score += 2
+
+    # 6. ADX
     if adx > 20: buy_score += 1; sell_score += 1
+
+    # 7. વોલ્યુમ
     if vol_ok: buy_score += 1; sell_score += 1
 
-    rsi2_buy = (rsi2 < 5 and price > ema100)
-    rsi2_sell = (rsi2 > 95 and price < ema100)
-
+    # સિગ્નલ નિર્ણય
     signal_text = "WAIT"; trend_dir = None
 
     if trend_bias == "BULL" and buy_score >= 6 and buy_score > sell_score:
-        signal_text = "INSTITUTIONAL BUY (SMC)"; trend_dir = "BULL"
+        signal_text = "ADRIAN BUY (Swing)"; trend_dir = "BULL"
     elif trend_bias == "BEAR" and sell_score >= 6 and sell_score > buy_score:
-        signal_text = "INSTITUTIONAL SELL (SMC)"; trend_dir = "BEAR"
-    elif rsi2_buy and trend_bias == "BULL":
-        signal_text = "MEAN REVERSION BUY (RSI2)"; trend_dir = "BULL"
-    elif rsi2_sell and trend_bias == "BEAR":
-        signal_text = "MEAN REVERSION SELL (RSI2)"; trend_dir = "BEAR"
+        signal_text = "ADRIAN SELL (Swing)"; trend_dir = "BEAR"
 
     if not trend_dir:
         print(f"⏸️ No signal (Trend: {trend_bias}, BUY {buy_score} | SELL {sell_score})"); return
 
+    # ડુપ્લિકેટ ચેક
     history = load_history()
     now = datetime.now()
     for h in history[-5:]:
@@ -258,6 +263,7 @@ def main():
                 print("⏸️ Duplicate"); return
         except: continue
 
+    # 🔥 લેવલ્સ (ત્રણેયની રીત)
     if trend_dir == "BULL":
         sl = price - (atr * 1.5)
         tp1 = price + (atr * 3.0)
