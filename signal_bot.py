@@ -73,16 +73,38 @@ def calculate_adx(highs, lows, closes, period=14):
     mdi = 100 * (sum(mdm[-period:]) / sum(trs[-period:]))
     return 100 * abs(pdi - mdi) / (pdi + mdi) if (pdi + mdi) != 0 else 0
 
-def detect_sweep(highs, lows, closes):
+# ---------------- SMC Functions (Institutional) ----------------
+def detect_liquidity_sweep(highs, lows, closes):
+    """લિક્વિડિટી સ્વીપ: અગાઉના હાઈ/લો તોડ્યા પછી તરત પાછો ફર્યો"""
     if len(closes) < 10: return False, False
     rh = max(highs[-10:-2]); rl = min(lows[-10:-2])
-    return (lows[-2] < rl and closes[-1] > rl), (highs[-2] > rh and closes[-1] < rh)
+    # બુલિશ સ્વીપ: નીચેનું લિક્વિડિટી તોડ્યું પણ પાછો ઉપર આવ્યો
+    bullish_sweep = lows[-2] < rl and closes[-1] > rl
+    # બેરિશ સ્વીપ: ઉપરનું લિક્વિડિટી તોડ્યું પણ પાછો નીચે આવ્યો
+    bearish_sweep = highs[-2] > rh and closes[-1] < rh
+    return bullish_sweep, bearish_sweep
+
+def detect_displacement(highs, lows, closes):
+    """ડિસ્પ્લેસમેન્ટ: મજબૂત ઇમ્પલ્સ મૂવ (સંસ્થાગત સહભાગિતા)"""
+    if len(closes) < 3: return False, False
+    # છેલ્લી કેન્ડલનું બોડી સાઈઝ તેની રેન્જના 70% થી વધુ હોય
+    body = abs(closes[-1] - closes[-2])
+    range_candle = highs[-1] - lows[-1]
+    if range_candle == 0: return False, False
+    strong_body = body / range_candle > 0.7
+    # બુલિશ ડિસ્પ્લેસમેન્ટ: મજબૂત ગ્રીન કેન્ડલ
+    bullish_disp = strong_body and closes[-1] > closes[-2]
+    bearish_disp = strong_body and closes[-1] < closes[-2]
+    return bullish_disp, bearish_disp
 
 def detect_fvg(highs, lows, closes):
+    """ફેર વેલ્યુ ગેપ: સળંગ 3 કેન્ડલમાં ગેપ"""
     if len(closes) < 3: return False, False
-    return (highs[-3] < lows[-1]), (lows[-3] > highs[-1])
+    bullish_fvg = highs[-3] < lows[-1]
+    bearish_fvg = lows[-3] > highs[-1]
+    return bullish_fvg, bearish_fvg
 
-# ---------------- News & Session ----------------
+# ---------------- News & Session (Institutional Kill Zones) ----------------
 def check_news():
     try:
         url = "https://nfs.faireconomy.media/ff_calendar_thisweek.xml"
@@ -100,15 +122,20 @@ def check_news():
         return False
     except: return False
 
-def get_session():
-    """Winning Strategy: ફક્ત લંડન/ન્યૂયોર્કની શરૂઆતમાં જ ટ્રેડ કરો"""
+def get_killzone():
+    """સંસ્થાગત કિલ ઝોન (SMC સમય)"""
     hour = datetime.now(timezone.utc).hour
-    if 8 <= hour < 11: return "🇬🇧 લંડન ઓપન (BEST)", "BEST", "green"
-    elif 13 <= hour < 16: return "🇺🇸 ન્યૂયોર્ક ઓપન (BEST)", "BEST", "green"
-    elif 8 <= hour < 16: return "🇬🇧 લંડન મિડ (સાવચેત)", "MID", "gold"
-    elif 13 <= hour < 21: return "🇺🇸 ન્યૂયોર્ક મિડ (સાવચેત)", "MID", "gold"
-    elif 0 <= hour < 8: return "🇯🇵 એશિયન સેશન", "LOW", "gray"
-    else: return "🌐 ઓફ-સેશન", "LOW", "gray"
+    # લંડન કિલ ઝોન: 07:00 - 10:00 UTC
+    if 7 <= hour < 10:
+        return "🇬🇧 લંડન કિલ ઝોન", "KILLZONE", "green"
+    # ન્યૂયોર્ક કિલ ઝોન: 12:30 - 15:30 UTC
+    elif 12 <= hour < 16:
+        return "🇺🇸 ન્યૂયોર્ક કિલ ઝોન", "KILLZONE", "green"
+    # એશિયન સેશન: ટ્રેડ ના કરો
+    elif 0 <= hour < 7:
+        return "🇯🇵 એશિયન સેશન", "AVOID", "gray"
+    else:
+        return "🌐 ઓફ-કિલઝોન", "AVOID", "gray"
 
 # ---------------- Data Fetching ----------------
 API_KEY = "295935f98e3448bf8a133beb172155ef"
@@ -137,13 +164,16 @@ def fetch_gold_data():
         cur_vol = volumes[-1] if volumes[-1] > 0 else avg_vol
         vol_ok = (cur_vol >= avg_vol * 1.3) if avg_vol > 0 else True
 
-        bs, brs = detect_sweep(highs, lows, closes)
-        bf, brf = detect_fvg(highs, lows, closes)
+        # SMC
+        bull_sweep, bear_sweep = detect_liquidity_sweep(highs, lows, closes)
+        bull_disp, bear_disp = detect_displacement(highs, lows, closes)
+        bull_fvg, bear_fvg = detect_fvg(highs, lows, closes)
 
         return {
             "price": price, "rsi": rsi, "ema20": ema20, "ema50": ema50,
             "atr": atr, "adx": adx,
-            "bull_smc": bs or bf, "bear_smc": brs or brf,
+            "bull_smc": bull_sweep or bull_disp or bull_fvg,
+            "bear_smc": bear_sweep or bear_disp or bear_fvg,
             "vol_ok": vol_ok
         }
     except Exception as e:
@@ -170,7 +200,7 @@ def fetch_macro():
     except:
         return {"dxy": "N/A", "yield": "N/A"}
 
-# ---------------- Winning Strategy Logic ----------------
+# ---------------- Institutional Strategy Logic ----------------
 def main():
     gold = fetch_gold_data()
     if not gold:
@@ -180,7 +210,7 @@ def main():
     h4d1 = fetch_h4_d1()
     macro = fetch_macro()
     has_news = check_news()
-    session_name, session_quality, _ = get_session()
+    killzone_name, killzone_status, _ = get_killzone()
 
     price = gold["price"]; rsi = gold["rsi"]
     ema20 = gold["ema20"]; ema50 = gold["ema50"]
@@ -190,10 +220,10 @@ def main():
     h4_t = h4d1["h4"]; d1_t = h4d1["d1"]
     dxy_t = macro["dxy"]; yld_t = macro["yield"]
 
-    # 🔥 Winning Strategy Filter (CSV માંથી)
-    # 1. ATR ખૂબ નાનું ના હોય (બજાર સ્થિર ના હોય)
-    if atr < 2.0:
-        print("⏸️ ATR ખૂબ નાનું (બજાર સ્થિર)")
+    # 🔥 સંસ્થાગત ફિલ્ટર્સ
+    # 1. કિલ ઝોન જ હોવો જોઈએ (લંડન/ન્યૂયોર્ક)
+    if killzone_status != "KILLZONE":
+        print(f"⏸️ {killzone_name} - કિલ ઝોન નથી")
         return
 
     # 2. ન્યૂઝ બ્લોક
@@ -201,26 +231,21 @@ def main():
         print("⏸️ High impact news - waiting")
         return
 
-    # 3. સેશન ફિલ્ટર: LOW સેશનમાં ટ્રેડ ના કરો
-    if session_quality == "LOW":
-        print("⏸️ Low volatility session - waiting")
+    # 3. ATR ખૂબ નાનું ના હોય
+    if atr < 2.0:
+        print("⏸️ ATR ખૂબ નાનું (બજાર સ્થિર)")
         return
 
-    # 4. Winning Strategy: ફક્ત BEST સેશનની શરૂઆતમાં જ (CSV માં જીત 15:01-15:12 એટલે લંડન ઓપન)
-    if session_quality == "MID":
-        print(f"⏸️ મિડ સેશન ({session_name}) - ઓપન સુધી રાહ જુઓ")
-        return
-
-    # 5. ટ્રેન્ડ કન્ફર્મેશન: H4 અને D1 બંને એક જ દિશામાં હોય
+    # 4. ટ્રેન્ડ કન્ફર્મેશન: H4 અને D1 એક જ દિશામાં
     if h4_t == "BULL" and d1_t == "BULL":
         trend_bias = "BULL"
     elif h4_t == "BEAR" and d1_t == "BEAR":
         trend_bias = "BEAR"
     else:
-        print(f"⏸️ H4 ({h4_t}) અને D1 ({d1_t}) વિરોધાભાસ - રાહ જુઓ")
+        print(f"⏸️ H4 ({h4_t}) અને D1 ({d1_t}) વિરોધાભાસ")
         return
 
-    # સ્કોરિંગ
+    # સ્કોરિંગ (SMC + ઇન્ડિકેટર્સ + મેક્રો)
     buy_score = 0
     sell_score = 0
 
@@ -239,8 +264,9 @@ def main():
     if dxy_t == "BEAR" and yld_t == "DOWN": buy_score += 1
     elif dxy_t == "BULL" and yld_t == "UP": sell_score += 1
 
-    if bull_smc: buy_score += 1
-    if bear_smc: sell_score += 1
+    # SMC સ્કોર (સંસ્થાગત)
+    if bull_smc: buy_score += 2  # SMC ને વધુ વજન
+    if bear_smc: sell_score += 2
 
     if adx > 20:
         buy_score += 1; sell_score += 1
@@ -248,15 +274,15 @@ def main():
     if vol_ok:
         buy_score += 1; sell_score += 1
 
-    # સિગ્નલ નિર્ણય (Winning Strategy: ફક્ત ટ્રેન્ડ બાયસ સાથે)
+    # સિગ્નલ નિર્ણય
     signal_text = "WAIT"
     trend_dir = None
 
-    if trend_bias == "BULL" and buy_score >= 5 and buy_score > sell_score:
-        signal_text = "STRONG BUY"
+    if trend_bias == "BULL" and buy_score >= 6 and buy_score > sell_score:
+        signal_text = "INSTITUTIONAL BUY (SMC)"
         trend_dir = "BULL"
-    elif trend_bias == "BEAR" and sell_score >= 5 and sell_score > buy_score:
-        signal_text = "STRONG SELL"
+    elif trend_bias == "BEAR" and sell_score >= 6 and sell_score > buy_score:
+        signal_text = "INSTITUTIONAL SELL (SMC)"
         trend_dir = "BEAR"
 
     if not trend_dir:
@@ -275,7 +301,7 @@ def main():
         except:
             continue
 
-    # લેવલ્સ
+    # લેવલ્સ (SMC સ્ટાઈલ: સ્ટ્રક્ચરલ SL, લિક્વિડિટી ટાર્ગેટ)
     if trend_dir == "BULL":
         sl = price - (atr * 1.5)
         tp1 = price + (atr * 2.0)
@@ -294,14 +320,14 @@ def main():
     save_history(history)
 
     msg = (
-        f"<b>🥇 GOLD {trend_dir} SIGNAL</b>\n\n"
+        f"<b>🥇 GOLD {trend_dir} SIGNAL (SMC)</b>\n\n"
         f"📊 Type: <b>{signal_text}</b>\n"
         f"💰 Entry: <b>{price:.2f}</b>\n"
         f"🛑 SL: <b>{sl:.2f}</b>\n"
         f"🎯 TP1: <b>{tp1:.2f}</b>\n"
         f"🎯 TP2: <b>{tp2:.2f}</b>\n\n"
         f"📈 Score: BUY {buy_score} | SELL {sell_score}\n"
-        f"🌍 Session: {session_name}\n"
+        f"🌍 {killzone_name}\n"
         f"⏰ Time: {now.strftime('%H:%M:%S')}"
     )
     if send_telegram(msg):
