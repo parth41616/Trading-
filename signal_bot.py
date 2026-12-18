@@ -17,14 +17,9 @@ def send_telegram(message):
         return False
     try:
         url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
-        r = requests.post(url, json={
-            "chat_id": TELEGRAM_CHAT_ID,
-            "text": message,
-            "parse_mode": "HTML"
-        }, timeout=10)
+        r = requests.post(url, json={"chat_id": TELEGRAM_CHAT_ID, "text": message, "parse_mode": "HTML"}, timeout=10)
         return r.status_code == 200
-    except Exception as e:
-        print("Telegram error:", e)
+    except:
         return False
 
 # ---------------- Signal History ----------------
@@ -106,10 +101,13 @@ def check_news():
     except: return False
 
 def get_session():
+    """Winning Strategy: ફક્ત લંડન/ન્યૂયોર્કની શરૂઆતમાં જ ટ્રેડ કરો"""
     hour = datetime.now(timezone.utc).hour
-    if 8 <= hour < 16: return "🇬🇧 લંડન સેશન", "BEST", "green"
-    elif 13 <= hour < 21: return "🇺🇸 ન્યૂયોર્ક સેશન", "BEST", "green"
-    elif 0 <= hour < 8: return "🇯🇵 એશિયન સેશન", "LOW", "gold"
+    if 8 <= hour < 11: return "🇬🇧 લંડન ઓપન (BEST)", "BEST", "green"
+    elif 13 <= hour < 16: return "🇺🇸 ન્યૂયોર્ક ઓપન (BEST)", "BEST", "green"
+    elif 8 <= hour < 16: return "🇬🇧 લંડન મિડ (સાવચેત)", "MID", "gold"
+    elif 13 <= hour < 21: return "🇺🇸 ન્યૂયોર્ક મિડ (સાવચેત)", "MID", "gold"
+    elif 0 <= hour < 8: return "🇯🇵 એશિયન સેશન", "LOW", "gray"
     else: return "🌐 ઓફ-સેશન", "LOW", "gray"
 
 # ---------------- Data Fetching ----------------
@@ -172,7 +170,7 @@ def fetch_macro():
     except:
         return {"dxy": "N/A", "yield": "N/A"}
 
-# ---------------- Main Logic ----------------
+# ---------------- Winning Strategy Logic ----------------
 def main():
     gold = fetch_gold_data()
     if not gold:
@@ -191,6 +189,36 @@ def main():
     bull_smc = gold["bull_smc"]; bear_smc = gold["bear_smc"]
     h4_t = h4d1["h4"]; d1_t = h4d1["d1"]
     dxy_t = macro["dxy"]; yld_t = macro["yield"]
+
+    # 🔥 Winning Strategy Filter (CSV માંથી)
+    # 1. ATR ખૂબ નાનું ના હોય (બજાર સ્થિર ના હોય)
+    if atr < 2.0:
+        print("⏸️ ATR ખૂબ નાનું (બજાર સ્થિર)")
+        return
+
+    # 2. ન્યૂઝ બ્લોક
+    if has_news:
+        print("⏸️ High impact news - waiting")
+        return
+
+    # 3. સેશન ફિલ્ટર: LOW સેશનમાં ટ્રેડ ના કરો
+    if session_quality == "LOW":
+        print("⏸️ Low volatility session - waiting")
+        return
+
+    # 4. Winning Strategy: ફક્ત BEST સેશનની શરૂઆતમાં જ (CSV માં જીત 15:01-15:12 એટલે લંડન ઓપન)
+    if session_quality == "MID":
+        print(f"⏸️ મિડ સેશન ({session_name}) - ઓપન સુધી રાહ જુઓ")
+        return
+
+    # 5. ટ્રેન્ડ કન્ફર્મેશન: H4 અને D1 બંને એક જ દિશામાં હોય
+    if h4_t == "BULL" and d1_t == "BULL":
+        trend_bias = "BULL"
+    elif h4_t == "BEAR" and d1_t == "BEAR":
+        trend_bias = "BEAR"
+    else:
+        print(f"⏸️ H4 ({h4_t}) અને D1 ({d1_t}) વિરોધાભાસ - રાહ જુઓ")
+        return
 
     # સ્કોરિંગ
     buy_score = 0
@@ -220,31 +248,19 @@ def main():
     if vol_ok:
         buy_score += 1; sell_score += 1
 
-    if session_quality == "BEST":
-        buy_score += 1; sell_score += 1
-
-    news_block = has_news
-    session_block = session_quality == "LOW"
-
+    # સિગ્નલ નિર્ણય (Winning Strategy: ફક્ત ટ્રેન્ડ બાયસ સાથે)
     signal_text = "WAIT"
     trend_dir = None
 
-    if news_block:
-        print("⏸️ High impact news - waiting")
-        return
-    elif session_block:
-        print("⏸️ Low volatility session - waiting")
-        return
-
-    if buy_score >= 5 and buy_score > sell_score:
+    if trend_bias == "BULL" and buy_score >= 5 and buy_score > sell_score:
         signal_text = "STRONG BUY"
         trend_dir = "BULL"
-    elif sell_score >= 5 and sell_score > buy_score:
+    elif trend_bias == "BEAR" and sell_score >= 5 and sell_score > buy_score:
         signal_text = "STRONG SELL"
         trend_dir = "BEAR"
 
     if not trend_dir:
-        print(f"⏸️ No signal (BUY {buy_score} | SELL {sell_score})")
+        print(f"⏸️ No signal (Trend: {trend_bias}, BUY {buy_score} | SELL {sell_score})")
         return
 
     # ડુપ્લિકેટ ચેક
@@ -269,7 +285,6 @@ def main():
         tp1 = price - (atr * 2.0)
         tp2 = price - (atr * 3.0)
 
-    # History માં સેવ કરો
     history.append({
         "time": now.strftime("%Y-%m-%d %H:%M:%S"),
         "type": trend_dir,
@@ -278,7 +293,6 @@ def main():
     })
     save_history(history)
 
-    # Telegram પર મોકલો
     msg = (
         f"<b>🥇 GOLD {trend_dir} SIGNAL</b>\n\n"
         f"📊 Type: <b>{signal_text}</b>\n"
