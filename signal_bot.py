@@ -121,7 +121,8 @@ def get_killzone():
 API_KEY = "295935f98e3448bf8a133beb172155ef"
 
 def fetch_gold_data():
-    url = f"https://api.twelvedata.com/time_series?symbol=XAU/USD&interval=5min&outputsize=100&apikey={API_KEY}"
+    # 🔥 15m ટાઇમફ્રેમ, 100 કેન્ડલ = ~25 કલાકનો ડેટા
+    url = f"https://api.twelvedata.com/time_series?symbol=XAU/USD&interval=15min&outputsize=100&apikey={API_KEY}"
     try:
         res = requests.get(url, timeout=10).json()
         if "values" not in res:
@@ -195,15 +196,17 @@ def main():
     h4_t = h4d1["h4"]; d1_t = h4d1["d1"]
     dxy_t = macro["dxy"]; yld_t = macro["yield"]
 
-    # 🔥 ફિલ્ટર્સ
+    # 🔥 ફરજિયાત ફિલ્ટર્સ
     if kz_status != "KILLZONE":
         print(f"⏸️ {kz_name} - કિલ ઝોન નથી"); return
     if has_news:
         print("⏸️ High impact news"); return
     if atr < 2.0:
         print("⏸️ ATR ખૂબ નાનું"); return
+    if adx < 25:
+        print(f"⏸️ ADX {adx:.1f} < 25"); return
 
-    # ટ્રેન્ડ કન્ફર્મેશન
+    # 🔥 ટ્રેન્ડ કન્ફર્મેશન
     if h4_t == "BULL" and d1_t == "BULL":
         trend_bias = "BULL"
     elif h4_t == "BEAR" and d1_t == "BEAR":
@@ -211,44 +214,28 @@ def main():
     else:
         print(f"⏸️ H4 ({h4_t}) D1 ({d1_t}) વિરોધાભાસ"); return
 
-    # 🔥 સ્કોરિંગ (ત્રણેય ટ્રેડર્સની રીત)
+    # 🔥 સ્કોરિંગ
     buy_score = 0; sell_score = 0
-
-    # 1. એડ્રિયન: ધીરજ + EMA ટ્રેન્ડ
     if ema20 > ema50: buy_score += 1
     else: sell_score += 1
-
-    # 2. અમજાદ: મોમેન્ટમ RSI
     if rsi > 55: buy_score += 1
     elif rsi < 45: sell_score += 1
-
-    # 3. બુઇ: મલ્ટી-સ્ટ્રેટેજી + H4/D1
     if h4_t == "BULL": buy_score += 1
     elif h4_t == "BEAR": sell_score += 1
     if d1_t == "BULL": buy_score += 1
     elif d1_t == "BEAR": sell_score += 1
-
-    # 4. મેક્રો
     if dxy_t == "BEAR" and yld_t == "DOWN": buy_score += 1
     elif dxy_t == "BULL" and yld_t == "UP": sell_score += 1
-
-    # 5. SMC (સંસ્થાગત)
     if bull_smc: buy_score += 2
     if bear_smc: sell_score += 2
-
-    # 6. ADX
-    if adx > 20: buy_score += 1; sell_score += 1
-
-    # 7. વોલ્યુમ
     if vol_ok: buy_score += 1; sell_score += 1
 
-    # સિગ્નલ નિર્ણય
+    # 🔥 ફરજિયાત SMC + સ્કોર 7+
     signal_text = "WAIT"; trend_dir = None
-
-    if trend_bias == "BULL" and buy_score >= 6 and buy_score > sell_score:
-        signal_text = "ADRIAN BUY (Swing)"; trend_dir = "BULL"
-    elif trend_bias == "BEAR" and sell_score >= 6 and sell_score > buy_score:
-        signal_text = "ADRIAN SELL (Swing)"; trend_dir = "BEAR"
+    if trend_bias == "BULL" and buy_score >= 7 and buy_score > sell_score and bull_smc:
+        signal_text = "INSTITUTIONAL BUY (15m)"; trend_dir = "BULL"
+    elif trend_bias == "BEAR" and sell_score >= 7 and sell_score > buy_score and bear_smc:
+        signal_text = "INSTITUTIONAL SELL (15m)"; trend_dir = "BEAR"
 
     if not trend_dir:
         print(f"⏸️ No signal (Trend: {trend_bias}, BUY {buy_score} | SELL {sell_score})"); return
@@ -259,11 +246,11 @@ def main():
     for h in history[-5:]:
         try:
             t = datetime.strptime(h["time"], "%Y-%m-%d %H:%M:%S")
-            if (now - t).total_seconds() < 300 and h["type"] == trend_dir:
+            if (now - t).total_seconds() < 900 and h["type"] == trend_dir:
                 print("⏸️ Duplicate"); return
         except: continue
 
-    # 🔥 લેવલ્સ (ત્રણેયની રીત)
+    # 🔥 1:2 / 1:3 રિસ્ક-રિવોર્ડ
     if trend_dir == "BULL":
         sl = price - (atr * 1.5)
         tp1 = price + (atr * 3.0)
