@@ -7,23 +7,19 @@ from datetime import datetime, timezone, timedelta
 import json
 import os
 
-# ---------------- 🔑 Telegram Config ----------------
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN", "YOUR_BOT_TOKEN_HERE")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "YOUR_CHAT_ID_HERE")
 
 def send_telegram(message):
     if TELEGRAM_TOKEN == "YOUR_BOT_TOKEN_HERE":
-        print("⚠️ Telegram config missing")
         return False
     try:
         url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
         r = requests.post(url, json={"chat_id": TELEGRAM_CHAT_ID, "text": message, "parse_mode": "HTML"}, timeout=10)
         return r.status_code == 200
-    except Exception as e:
-        print("Telegram error:", e)
+    except:
         return False
 
-# ---------------- Signal History ----------------
 HISTORY_FILE = "signal_history.json"
 
 def load_history():
@@ -36,7 +32,6 @@ def save_history(history):
     with open(HISTORY_FILE, "w") as f:
         json.dump(history, f, indent=2)
 
-# ---------------- Indicators ----------------
 def calculate_ema(prices, period):
     if len(prices) < period: return prices[-1]
     m = 2 / (period + 1)
@@ -74,7 +69,6 @@ def calculate_adx(highs, lows, closes, period=14):
     mdi = 100 * (sum(mdm[-period:]) / sum(trs[-period:]))
     return 100 * abs(pdi - mdi) / (pdi + mdi) if (pdi + mdi) != 0 else 0
 
-# ---------------- SMC Functions ----------------
 def detect_liquidity_sweep(highs, lows, closes):
     if len(closes) < 10: return False, False
     rh = max(highs[-10:-2]); rl = min(lows[-10:-2])
@@ -92,7 +86,6 @@ def detect_fvg(highs, lows, closes):
     if len(closes) < 3: return False, False
     return (highs[-3] < lows[-1]), (lows[-3] > highs[-1])
 
-# ---------------- News & Killzone ----------------
 def check_news():
     try:
         url = "https://nfs.faireconomy.media/ff_calendar_thisweek.xml"
@@ -117,7 +110,6 @@ def get_killzone():
     elif 0 <= hour < 7: return "🇯🇵 એશિયન સેશન", "AVOID"
     else: return "🌐 ઓફ-કિલઝોન", "AVOID"
 
-# ---------------- Data Fetching ----------------
 API_KEY = "295935f98e3448bf8a133beb172155ef"
 
 def fetch_gold_data():
@@ -125,7 +117,6 @@ def fetch_gold_data():
     try:
         res = requests.get(url, timeout=10).json()
         if "values" not in res:
-            print("API Error:", res.get("message", "Unknown"))
             return None
         values = res["values"][::-1]
         closes = [float(x["close"]) for x in values]
@@ -155,8 +146,7 @@ def fetch_gold_data():
             "bear_smc": bear_sweep or bear_disp or bear_fvg,
             "vol_ok": vol_ok
         }
-    except Exception as e:
-        print("Fetch error:", e)
+    except:
         return None
 
 def fetch_h4_d1():
@@ -166,7 +156,8 @@ def fetch_h4_d1():
         d1 = yf.Ticker("GC=F").history(period="1mo", interval="1d")
         d1_t = "BULL" if float(d1['Close'].ewm(span=20).mean().iloc[-1]) > float(d1['Close'].ewm(span=50).mean().iloc[-1]) else "BEAR" if not d1.empty else "N/A"
         return {"h4": h4_t, "d1": d1_t}
-    except: return {"h4": "N/A", "d1": "N/A"}
+    except:
+        return {"h4": "N/A", "d1": "N/A"}
 
 def fetch_macro():
     try:
@@ -175,9 +166,9 @@ def fetch_macro():
         tnx = yf.Ticker("^TNX").history(period="5d", interval="1h")
         yld_t = "UP" if float(tnx['Close'].iloc[-1]) > float(tnx['Close'].iloc[-5]) else "DOWN"
         return {"dxy": dxy_t, "yield": yld_t}
-    except: return {"dxy": "N/A", "yield": "N/A"}
+    except:
+        return {"dxy": "N/A", "yield": "N/A"}
 
-# ---------------- 🔥 સુધારેલું update_results (બફર સાથે) ----------------
 def update_results(current_price):
     history = load_history()
     updated = False
@@ -196,7 +187,6 @@ def update_results(current_price):
     if updated:
         save_history(history)
 
-# ---------------- Strategy Logic ----------------
 def main():
     gold = fetch_gold_data()
     if not gold:
@@ -214,22 +204,32 @@ def main():
     h4_t = h4d1["h4"]; d1_t = h4d1["d1"]
     dxy_t = macro["dxy"]; yld_t = macro["yield"]
 
+    # 🔥 નવું: NanQiao કાઉન્ટર-ટ્રેન્ડ લોજિક
+    # જ્યારે RSI ખૂબ ઊંચું (ઓવરબોટ) અને ભાવ ખૂબ ઝડપથી વધ્યો હોય → SELL
+    # જ્યારે RSI ખૂબ નીચું (ઓવરસોલ્ડ) અને ભાવ ખૂબ ઝડપથી ઘટ્યો હોય → BUY
+    counter_trend_sell = (rsi > 72 and price > ema20 * 1.015)
+    counter_trend_buy = (rsi < 28 and price < ema20 * 0.985)
+
+    # 🔥 નવું: babala ઝડપી એક્ઝિટ (નાનું TP1)
+    # 🔥 નવું: Amjad મોમેન્ટમ (RSI 55+/45-)
+
+    # ફિલ્ટર્સ
     if kz_status != "KILLZONE":
-        print(f"⏸️ {kz_name} - કિલ ઝોન નથી"); return
+        print(f"⏸️ {kz_name}"); return
     if has_news:
         print("⏸️ High impact news"); return
     if atr < 2.0:
         print("⏸️ ATR ખૂબ નાનું"); return
-    if adx < 25:
-        print(f"⏸️ ADX {adx:.1f} < 25"); return
 
+    # ટ્રેન્ડ બાયસ
     if h4_t == "BULL" and d1_t == "BULL":
         trend_bias = "BULL"
     elif h4_t == "BEAR" and d1_t == "BEAR":
         trend_bias = "BEAR"
     else:
-        print(f"⏸️ H4 ({h4_t}) D1 ({d1_t}) વિરોધાભાસ"); return
+        trend_bias = "MIXED"
 
+    # 🔥 સ્કોરિંગ (Amjad મોમેન્ટમ + SMC)
     buy_score = 0; sell_score = 0
     if ema20 > ema50: buy_score += 1
     else: sell_score += 1
@@ -246,13 +246,20 @@ def main():
     if vol_ok: buy_score += 1; sell_score += 1
 
     signal_text = "WAIT"; trend_dir = None
-    if trend_bias == "BULL" and buy_score >= 7 and buy_score > sell_score and bull_smc:
-        signal_text = "INSTITUTIONAL BUY (15m)"; trend_dir = "BULL"
-    elif trend_bias == "BEAR" and sell_score >= 7 and sell_score > buy_score and bear_smc:
-        signal_text = "INSTITUTIONAL SELL (15m)"; trend_dir = "BEAR"
+
+    # 🔥 NanQiao કાઉન્ટર-ટ્રેન્ડ સિગ્નલ (સૌથી પ્રથમ ચેક)
+    if counter_trend_sell:
+        signal_text = "NANQIAO COUNTER SELL"; trend_dir = "BEAR"
+    elif counter_trend_buy:
+        signal_text = "NANQIAO COUNTER BUY"; trend_dir = "BULL"
+    # 🔥 Amjad મોમેન્ટમ સિગ્નલ
+    elif trend_bias == "BULL" and buy_score >= 6 and buy_score > sell_score and bull_smc:
+        signal_text = "AMJAD MOMENTUM BUY"; trend_dir = "BULL"
+    elif trend_bias == "BEAR" and sell_score >= 6 and sell_score > buy_score and bear_smc:
+        signal_text = "AMJAD MOMENTUM SELL"; trend_dir = "BEAR"
 
     if not trend_dir:
-        print(f"⏸️ No signal (Trend: {trend_bias}, BUY {buy_score} | SELL {sell_score})"); return
+        print(f"⏸️ No signal (BUY {buy_score} | SELL {sell_score})"); return
 
     history = load_history()
     now = datetime.now()
@@ -263,14 +270,15 @@ def main():
                 print("⏸️ Duplicate"); return
         except: continue
 
+    # 🔥 babala ઝડપી એક્ઝિટ: TP1 નાનું (ATR × 1.0), TP2 મોટું (ATR × 3.0)
     if trend_dir == "BULL":
         sl = price - (atr * 1.5)
-        tp1 = price + (atr * 3.0)
-        tp2 = price + (atr * 4.5)
+        tp1 = price + (atr * 1.0)  # ઝડપી એક્ઝિટ
+        tp2 = price + (atr * 3.0)  # મોટો ટાર્ગેટ
     else:
         sl = price + (atr * 1.5)
-        tp1 = price - (atr * 3.0)
-        tp2 = price - (atr * 4.5)
+        tp1 = price - (atr * 1.0)
+        tp2 = price - (atr * 3.0)
 
     history.append({
         "time": now.strftime("%Y-%m-%d %H:%M:%S"),
@@ -285,8 +293,8 @@ def main():
         f"📊 {signal_text}\n"
         f"💰 Entry: <b>{price:.2f}</b>\n"
         f"🛑 SL: <b>{sl:.2f}</b>\n"
-        f"🎯 TP1: <b>{tp1:.2f}</b> (1:2)\n"
-        f"🎯 TP2: <b>{tp2:.2f}</b> (1:3)\n\n"
+        f"🎯 TP1: <b>{tp1:.2f}</b> (ઝડપી)\n"
+        f"🎯 TP2: <b>{tp2:.2f}</b> (મોટો)\n\n"
         f"📈 BUY {buy_score} | SELL {sell_score}\n"
         f"🌍 {kz_name}\n"
         f"⏰ {now.strftime('%H:%M:%S')}"
